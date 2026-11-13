@@ -1,0 +1,34 @@
+start,end,size,name,ram_mirror,confidence,evidence
+0x0000,0x000A,10,header / settings version,0x1451,confirmed,0xFFEA46FA read 10B; 0xFFEA4CAE/0xFFEA4CE8 write 10B header: counter 0x0005..0x0008 + flag 0x0009
+0x000A,0x0109,255,settings block A (255 B),0x145B,confirmed,0xFFEA4720 read / 0xFFEA4C56 write FRAM[0x000A..0x0108]
+0x0109,0x0111,8,region ID / board flags (8 B),0x155A,confirmed,0xFFEA4733 read / 0xFFEA4C78 write; region=(byte[0x109]<<8)|byte[0x010A] via 0xFFEC85CC
+0x0111,0x205B,8010,channel / scan / preset settings,0x1562,inferred,"covered by whole-block write 0xFFEA478B (0x0111,28613B) and read 0xFFEA476F (0,28886B); finer fields not decomposed"
+0x205B,0x2079,30,group 1 control (30 B),0x34AC,confirmed,0xFFEA47BF / 0xFFEA4824 write 30B
+0x2079,0x28C0,2119,group 1 records (2119 B),0x34CA,confirmed,0xFFEA4844 write 2119B
+0x28C0,0x2A7D,445,group 1 tail (445 B),0x3D11,confirmed,0xFFEA48AC write 445B
+0x2A7D,0x2C3D,448,group 2 records (448 B),0x3ECE,confirmed,0xFFEA4935 write 448B
+0x2C3D,0x2FB9,892,group 3 records (892 B),0x408E,confirmed,0xFFEA48F7 write 892B; 0xFFEA4915 write 2B
+0x2FB9,0x2FC3,10,indexed pairs (5 x 2 B),0x440A,inferred,0xFFEA4993 write 2B indexed by 0x2FB9+idx
+0x2FC3,0x32B1,750,indexed records (5 x 150 B),0x4414,inferred,0xFFEA49B3 write 150B indexed by 0x2FC3+idx
+0x32B1,0x32B6,5,indexed flags (5 x 1 B),0x4702,inferred,0xFFEA49D6 write 1B indexed by 0x32B1+idx
+0x32B6,0x33B0,250,indexed records (5 x 50 B),0x4707,inferred,0xFFEA49F5 write 50B indexed by 0x32B6+idx
+0x33B0,0x3542,402,group 4 records (402 B),0x4801,confirmed,0xFFEA4A18 write 402B
+0x3542,0x3659,279,band/mode settings (279 B),0x4993,confirmed,0xFFEA4A38 write 279B; whole-block 0xFFEA47AB write 15252B
+0x3659,0x367B,34,region default block A (34 B),0x4AAA,confirmed,0xFFEA4A57 write 34B; defaults from ROM 0xFFE80CFF (FUN_ffed4a1d)
+0x367B,0x36E7,108,region default block B / max power (108 B),0x4ACC,confirmed,0xFFEA4A76 write 108B; defaults from ROM 0xFFE80D21 (FUN_ffed4a3a)
+0x36E7,0x3712,43,region default block C (43 B),0x4B38,confirmed,0xFFEA4A95 write 43B; defaults from ROM 0xFFE80D8D (FUN_ffed4aee)
+0x3712,0x3743,49,region default block D (49 B),0x4B63,confirmed,0xFFEA4AB4 write 49B; defaults from ROM 0xFFE80DB8 (FUN_ffed4b3a)
+0x3743,0x38E1,414,region default block E (414 B),0x4B94,confirmed,0xFFEA4AD4 write 414B
+0x38E1,0x3A37,342,band edges / repeater shifts (342 B),0x4D32,confirmed,0xFFEA4AF4 write 342B
+0x3A37,0x3AFE,199,band plan A (199 B),0x4E88,confirmed,0xFFEA4B13 write 199B
+0x3AFE,0x3B90,146,band plan B (146 B),0x4F4F,confirmed,0xFFEA4B32 write 146B
+0x3B90,0x3C11,129,power / meter tables (129 B),0x4FE1,confirmed,0xFFEA4B51 write 129B; per-band RF power cells 0x3BF3/0x3BFB (FUN_fff2e031/FUN_ffec89f4)
+0x3C11,0x3C1E,13,misc flags (13 B),0x5062,confirmed,0xFFEA4B6F write 13B
+0x3C1E,0x3C9E,128,group 5 records (128 B),0x506F,confirmed,0xFFEA4B8E write 128B
+0x3C9E,0x3CA8,10,power class / mode config (10 B),0x50EF,confirmed,0xFFEA4BAC write 10B; byte[5]=0x3CA3 selects PC power class (0xFFEB4AC3)
+0x3CA8,0x3CAB,3,power flags (3 B),0x50F9,confirmed,0xFFEA4BCA write 3B
+0x3CAB,0x3D3B,144,calibration / power tables (144 B),0x50FC,confirmed,0xFFEA4BE9 write 144B
+0x3D3B,0x3DF0,181,group 6 records (181 B),0x518C,confirmed,0xFFEA4C08 write 181B
+0x3DF0,0x4A20,3120,menu settings (3120 B),0x5241,confirmed,0xFFEA4C28 write 3120B (0xC30)
+0x4A20,0x70D6,9910,memory / message settings,0x5E71,inferred,covered by whole-block writes 0xFFEA478B/0xFFEA47AB; no fine-grained writer
+0x70D6,0x8000,3882,unallocated,,inferred,no writer; read-back 0xFFEA476F only covers 0x0000..0x70D6

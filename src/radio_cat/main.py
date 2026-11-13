@@ -12,6 +12,8 @@ def build_argparser():
         description="Yaesu Hedden CAT (GUI + CLI backup/restore)",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-p", "--port", help="串口， /dev/ttyUSB0")
+    p.add_argument("-v", "--verbose", action="store_true",
+                   help="GUI 模式把运行日志直接输出到命令行")
     p.add_argument("--model", help="profiles/ 中的机型配置 ID")
     p.add_argument("-b", "--baud", type=int, default=None)
     p.add_argument("--backup", metavar="JSON", help="无界面：完全备份到 JSON")
@@ -75,11 +77,11 @@ def cli_main(argv=None) -> int:
         try:
             if args.backup:
                 mem_start = (int(args.mem_start, 16) if args.mem_start is not None
-                             else get_rig_value(profile, "fram", "address_min"))
+                             else FRAM_ADDRESS_MIN)
                 mem_end = (int(args.mem_end, 16) if args.mem_end is not None
-                           else get_rig_value(profile, "fram", "address_max"))
+                           else FRAM_ADDRESS_MAX)
                 if not args.no_mem and (mem_start is None or mem_end is None):
-                    raise ValueError("当前机型配置未提供完整 FRAM 地址范围；请使用 --no-mem 或完善配置")
+                    raise ValueError("未提供完整 FRAM 地址范围；请使用 --no-mem 或指定 --mem-start/--mem-end")
                 caps = profile.get("capabilities", {})
                 opts = dict(
                     ve=bool(profile.get("ve_magic")),
@@ -160,7 +162,7 @@ def cli_main(argv=None) -> int:
 
     # 默认启动 GUI
     try:
-        launch_gui()
+        launch_gui(verbose=args.verbose)
     except Exception as e:
         print(f"无法启动 GUI: {e}", file=sys.stderr)
         print("可改用无界面模式：--backup / --restore", file=sys.stderr)

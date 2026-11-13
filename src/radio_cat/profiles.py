@@ -13,6 +13,19 @@ APP_DIR = Path(__file__).resolve().parent
 PROFILE_DIR = APP_DIR / "profiles"
 PROFILES_PATH = PROFILE_DIR
 
+# 所有受支持的 Yaesu 机型外部 FRAM 均为 32 KiB；该边界在机型配置之外统一维护。
+FRAM_ADDRESS_MIN = 0x0000
+FRAM_ADDRESS_MAX = 0x7FFF
+
+# 所有机型一致的数据内置；机型 JSON 只需保留差异项。
+BUILTIN_PROFILE_DEFAULTS = {
+    "cw_messages": {"slots": 5, "max_chars": 50},
+}
+BUILTIN_CAPABILITIES = {
+    "km_read": True,
+    "km_write": True,
+}
+
 
 def get_rig_value(profile: dict | None, section: str, key: str, default=None):
     """Read an external profile value; missing/unknown model data never gets inferred."""
@@ -80,9 +93,9 @@ def validate_profile(item: dict) -> None:
     fram = item.get("fram", {})
     if not isinstance(fram, dict):
         raise ValueError("fram must be an object")
-    lo, hi = fram.get("address_min"), fram.get("address_max")
-    if lo is not None and hi is not None and not (isinstance(lo, int) and isinstance(hi, int) and 0 <= lo <= hi <= 0xFFFF):
-        raise ValueError("fram address range is invalid")
+    sp_mode = fram.get("sp_mode", "pair")
+    if sp_mode not in ("pair", "single_byte"):
+        raise ValueError("fram.sp_mode must be pair or single_byte")
     fram_pair = fram.get("config_pair_addr")
     power_pair = item.get("power", {}).get("config_pair_addr") if isinstance(item.get("power"), dict) else None
     for label, value in (("fram.config_pair_addr", fram_pair),
@@ -100,8 +113,12 @@ def validate_profile(item: dict) -> None:
         if section in item and not isinstance(item[section], dict):
             raise ValueError(f"{section} must be an object")
     power_cfg = item.get("power", {})
-    if isinstance(power_cfg, dict) and power_cfg.get("ac_write") is not None:
-        _validate_ac_write(power_cfg.get("ac_write"), power_cfg.get("levels", {}))
+    if isinstance(power_cfg, dict):
+        model = power_cfg.get("model", "bitfield")
+        if model not in ("bitfield", "region_continuous", "region_slots"):
+            raise ValueError("power.model must be bitfield, region_continuous or region_slots")
+        if power_cfg.get("ac_write") is not None:
+            _validate_ac_write(power_cfg.get("ac_write"), power_cfg.get("levels", {}))
 
 
 def _validate_ac_write(ac, levels) -> None:
@@ -152,6 +169,11 @@ def load_rig_profiles() -> dict:
                     item = json.load(fp)
                 if not isinstance(item, dict):
                     raise ValueError("profile root must be an object")
+                for key, value in BUILTIN_PROFILE_DEFAULTS.items():
+                    item.setdefault(key, json.loads(json.dumps(value)))
+                caps = item.setdefault("capabilities", {})
+                for key, value in BUILTIN_CAPABILITIES.items():
+                    caps.setdefault(key, value)
                 validate_profile(item)
                 profiles.append(item)
             except (OSError, ValueError) as exc:
@@ -201,9 +223,20 @@ def load_fram_regions(profile: dict | None = None) -> list[dict]:
     return rows
 
 
-def load_service_items(profile: dict | None = None) -> list[dict]:
-    """Load optional model-specific service menu mapping."""
-    path = _profile_data_path(profile, "service_items")
+def load_service_items(profile: dict | None = None, variant: str | None = None) -> list[dict]:
+    """Load optional model-specific service menu mapping.
+
+    Some models ship more than one service table (for example FTX-1 has a
+    195-item 100 W table and a 255-item 10 W table).  The variant selects the
+    profile-declared data file; without a variant the default mapping is used.
+    """
+    data_key = "service_items"
+    if variant:
+        for item in (get_rig_value(profile, "service_menu", "variants", []) or []):
+            if str(item.get("id", "")) == str(variant):
+                data_key = str(item.get("data_key") or "service_items")
+                break
+    path = _profile_data_path(profile, data_key)
     if not path or not path.exists():
         return []
     rows = []

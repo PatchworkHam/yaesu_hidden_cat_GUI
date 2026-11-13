@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from .core import (
     BACKUP_FORMAT, BACKUP_VERSION, CatError, HiddenCat,
+    FRAM_ADDRESS_MIN, FRAM_ADDRESS_MAX,
     get_rig_value,
 )
 
@@ -187,8 +188,8 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
                 data["jp"] = {"error": str(e)}
 
         elif s == "mem":
-            start = opts.get("mem_start", get_rig_value(cat.profile, "fram", "address_min", 0))
-            end = opts.get("mem_end", get_rig_value(cat.profile, "fram", "address_max"))
+            start = opts.get("mem_start", FRAM_ADDRESS_MIN)
+            end = opts.get("mem_end", FRAM_ADDRESS_MAX)
             try:
                 mb = cat.read_fram(
                     start, end, cancel=cancel, strict=True,
@@ -220,7 +221,6 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
         "model": {
             "id": cat.profile.get("id"),
             "name": cat.profile.get("name"),
-            "profile_status": cat.profile.get("status"),
             "firmware": (data.get("ve", {}) or {}).get("text")
                         if isinstance(data.get("ve"), dict) else None,
         },
@@ -265,10 +265,10 @@ def restore_fram(cat: HiddenCat, start: int, mem: bytes, progress=None, cancel=N
     """Write external FRAM and, by default, read it back for byte-for-byte verification."""
     if not mem:
         raise ValueError("FRAM 恢复数据不能为空")
-    max_addr = int(get_rig_value(cat.profile, "fram", "address_max", -1))
-    min_addr = int(get_rig_value(cat.profile, "fram", "address_min", 0))
+    max_addr = FRAM_ADDRESS_MAX
+    min_addr = FRAM_ADDRESS_MIN
     if not (min_addr <= start <= max_addr and start + len(mem) - 1 <= max_addr):
-        raise ValueError("恢复范围超出当前机型 FRAM 地址范围")
+        raise ValueError("恢复范围超出外部 FRAM 地址范围")
     if len(mem) % 2 and start + len(mem) - 1 == max_addr:
         raise ValueError("奇数长度到达 FRAM 上限：无法安全成对恢复")
     total = (len(mem) + 1) // 2

@@ -3,21 +3,13 @@
   "name": "",
   "cat_id": null,
   "ve_magic": "",
-  "ve_full": "",
   "service_code": "",
-  "status": "",
-  "magic_status": "",
-  "magic_evidence": "",
-  "notes": "",
-  "jp_write_status": "",
-  "jp_write_note": "",
   "serial": {
     "baud_default": null,
     "data_bits": null,
     "parity": null,
     "stop_bits": null,
-    "flow_control_mode": null,
-    "evidence": ""
+    "flow_control_mode": null
   },
   "responses": {
     "id_length": null,
@@ -29,14 +21,12 @@
     "spm_tr_length": null,
     "spm_t2_length": null,
     "spn_length": null,
-    "spsdr_length": null,
-    "evidence": ""
+    "spsdr_length": null
   },
   "fram": {
-    "address_min": null,
-    "address_max": null,
     "config_pair_addr": null,
-    "region_labels": {}
+    "region_labels": {},
+    "sp_mode": "pair"
   },
   "power": {
     "config_pair_addr": null,
@@ -53,24 +43,36 @@
     "mode_tables": {},
     "ts_invalid": [],
     "ts_conditional": {},
-    "band_frequency_hints": [],
-    "band_frequency_hint_note": "",
-    "exp_note": "",
-    "ts_note": "",
-    "range_note": "",
     "ac_write": {
       "items": [],
-      "targets": {},
-      "evidence": "",
-      "reboot_note": ""
+      "targets": {}
+    },
+    "model": "bitfield",
+    "region": {
+      "id_addr": null,
+      "codes": {},
+      "dev_code": null,
+      "cap_rows": []
+    },
+    "continuous": {
+      "current_addrs": {},
+      "max_addrs": {},
+      "pc": false
+    },
+    "slots": {
+      "labels": [],
+      "normal": [],
+      "battery": [],
+      "battery_max_addr": null,
+      "qrp_addr": null,
+      "class_flags": {}
     }
   },
   "settings_table": {
     "base_addr": null,
     "start_addr": null,
     "end_addr": null,
-    "length": null,
-    "evidence": ""
+    "length": null
   },
   "dumps": {
     "e0_length": null,
@@ -83,16 +85,14 @@
     "apply_kind_labels": {}
   },
   "service_mode": {
-    "enter_value": null,
-    "enter_description": "",
-    "reset_warning": ""
+    "enter_value": null
   },
   "pe_calibration": {
     "selectors": [],
     "selector_positions": [],
     "address_start": null,
     "address_end": null,
-    "note": ""
+    "fram_map": {}
   },
   "data_files": {
     "fram_map": null,
@@ -126,5 +126,7 @@
     "spm_tr": false,
     "spm_t2": false,
     "spsdr": false
-  }
+  },
+  "hidden_commands": [],
+  "verified": false
 }
