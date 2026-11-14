@@ -60,6 +60,77 @@ def save_bytes(path, value: bytes) -> None:
             pass
         raise
 
+
+# 外部 FRAM 导出使用 TI-TXT：@地址 + 十六进制字节 + q，地址随文件保存。
+FRAM_TI_TXT_LINE = 16
+
+
+def pack_fram_ti_txt(known: bytearray, data: bytearray,
+                     line_bytes: int = FRAM_TI_TXT_LINE) -> str:
+    """把已知字节按连续区间打包为 TI-TXT 文本。"""
+    if len(known) != len(data):
+        raise ValueError("TI-TXT 打包要求 known 与 data 长度一致")
+    runs, start = [], None
+    for addr, flag in enumerate(known):
+        if flag and start is None:
+            start = addr
+        elif not flag and start is not None:
+            runs.append((start, addr))
+            start = None
+    if start is not None:
+        runs.append((start, len(known)))
+    lines = []
+    for lo, hi in runs:
+        lines.append(f"@{lo:04X}")
+        for off in range(lo, hi, line_bytes):
+            chunk = data[off:min(off + line_bytes, hi)]
+            lines.append(" ".join(f"{b:02X}" for b in chunk))
+    lines.append("q")
+    return "\n".join(lines) + "\n"
+
+
+def parse_fram_ti_txt(text: str) -> list[tuple[int, bytes]]:
+    """解析 TI-TXT，返回 (地址, 数据) 区间列表。"""
+    text = str(text).lstrip("\ufeff")
+    runs, current, buf = [], None, bytearray()
+
+    def flush():
+        if current is None:
+            return
+        if not buf:
+            raise ValueError(f"@0x{current:04X} 段没有数据")
+        if current + len(buf) - 1 > FRAM_ADDRESS_MAX:
+            raise ValueError(f"@0x{current:04X} 段超出 FRAM 范围")
+        runs.append((current, bytes(buf)))
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.lower() == "q":
+            break
+        if line.startswith("@"):
+            flush()
+            value = line[1:].strip()
+            if not value or any(c not in "0123456789ABCDEFabcdef" for c in value):
+                raise ValueError(f"无效的 TI-TXT 地址行: {raw!r}")
+            current = int(value, 16)
+            if current > FRAM_ADDRESS_MAX:
+                raise ValueError(f"地址超出 FRAM 范围: 0x{current:04X}")
+            buf = bytearray()
+            continue
+        if current is None:
+            raise ValueError("TI-TXT 数据前缺少 @ 地址行")
+        for token in line.split():
+            if len(token) != 2 or any(c not in "0123456789ABCDEFabcdef" for c in token):
+                raise ValueError(f"无效的 TI-TXT 字节: {token!r}")
+            buf.append(int(token, 16))
+    flush()
+    if not runs:
+        raise ValueError("TI-TXT 中没有数据")
+    return runs
+
+
 def _iso_now() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
 
@@ -251,10 +322,8 @@ def restore_table(cat: HiddenCat, table: bytes, progress=None, cancel=None,
         if progress and (i % 8 == 0 or i == total - 1):
             progress(i + 1, total)
     if verify:
-        back = bytearray()
-        for addr in range(start, start + total):
-            back.append(cat.spr_table(addr)[6])
-        if bytes(back) != table:
+        back = cat.read_settings_table(cancel=cancel)
+        if back != table:
             bad = [i for i in range(total) if back[i] != table[i]]
             raise CatError(f"写回校验失败，{len(bad)} 处不一致，例如偏移 {bad[:8]}")
     return total
@@ -262,26 +331,10 @@ def restore_table(cat: HiddenCat, table: bytes, progress=None, cancel=None,
 
 def restore_fram(cat: HiddenCat, start: int, mem: bytes, progress=None, cancel=None,
                  verify: bool = True) -> int:
-    """Write external FRAM and, by default, read it back for byte-for-byte verification."""
+    """按机型 SP 宽度写回外部 FRAM，并按字节回读校验。"""
     if not mem:
         raise ValueError("FRAM 恢复数据不能为空")
-    max_addr = FRAM_ADDRESS_MAX
-    min_addr = FRAM_ADDRESS_MIN
-    if not (min_addr <= start <= max_addr and start + len(mem) - 1 <= max_addr):
-        raise ValueError("恢复范围超出外部 FRAM 地址范围")
-    if len(mem) % 2 and start + len(mem) - 1 == max_addr:
-        raise ValueError("奇数长度到达 FRAM 上限：无法安全成对恢复")
-    total = (len(mem) + 1) // 2
-    for k in range(total):
-        if cancel is not None and cancel.is_set():
-            raise CatError("已取消")
-        i = k * 2
-        d0 = mem[i]
-        # 奇数长度时保留 addr+1 原值，避免把相邻字节写成 0xFF。
-        d1 = mem[i + 1] if i + 1 < len(mem) else cat.spr(start + i + 1)[6]
-        cat.spw(start + i, d0, d1)
-        if progress and (k % 32 == 0 or k == total - 1):
-            progress(k + 1, total)
+    cat.write_fram(start, mem, progress=progress, cancel=cancel)
     if verify:
         back = cat.read_fram(start, start + len(mem) - 1, cancel=cancel, strict=True)
         if back != mem:

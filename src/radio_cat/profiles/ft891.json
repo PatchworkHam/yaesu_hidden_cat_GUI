@@ -1,6 +1,6 @@
 {
   "id": "ft891",
-  "name": "Yaesu FT-891 (MAIN V0110)",
+  "name": "Yaesu FT-891",
   "cat_id": "0650",
   "ve_magic": "RAH065H",
   "capabilities": {
@@ -21,7 +21,7 @@
     "fram_raw_access": true,
     "fram_raw_write": true,
     "jp_write": true,
-    "service_mode": false,
+    "service_mode": true,
     "fd_write": false,
     "power_config_read": true,
     "power_class_write": true,
@@ -49,26 +49,17 @@
       "20 W": 8,
       "10 W": 16
     },
-    "ts_labels": {
-      "0": "TS0 标准（1.8–54 MHz）",
-      "1": "TS1 标准（1.8–54 MHz）",
-      "2": "TS2 5 MHz 宽（5.25–5.4065 MHz）",
-      "3": "TS3 5 MHz 窄（5.3515–5.3665 MHz）",
-      "4": "TS4 窄（1.83–1.85 / 3.5–3.8 / 7.0–7.1 MHz）",
-      "5": "TS5 标准（1.8–54 MHz）",
-      "6": "TS6 标准（1.8–54 MHz）",
-      "7": "TS7 最宽（1.8–30 / 50–54 MHz）"
-    },
     "config_pair_addr": 6,
     "power_mask": 24,
     "ts_mask": 7,
     "exp_mask": 96,
-    "exp_value": 64,
+    "exp_value": 96,
+    "exp_on_values": [64, 96],
     "mode_labels": {
       "0": "TS 频段组合",
       "32": "宽 HF（1.8–30 有缺口 + 50–54）",
       "64": "EXP 等价（1.8–30 + 50–54）",
-      "96": "服务模式范围（1.8–56）"
+      "96": "EXP / 服务范围（1.8–56）"
     },
     "ts_tables": {
       "0": [

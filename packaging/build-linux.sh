@@ -25,4 +25,13 @@ fi
     --distpath "$ROOT/dist" --workpath "$BUILD/pyinstaller-work" \
     "$ROOT/packaging/yaesu_hedden_cat.spec"
 
+# Some _tkinter builds link BLT; fail instead of producing a binary that only
+# works on the build machine.
+TKEXT="$("$VENV/bin/python" -c 'import _tkinter; print(_tkinter.__file__)')"
+if grep -aq libBLT "$TKEXT" && ! "$VENV/bin/python" -m PyInstaller.utils.cliutils.archive_viewer \
+        -l "$ROOT/dist/yaesu-hedden-cat" | grep -q libBLT; then
+    echo "error: libBLT is required by _tkinter but missing from the archive" >&2
+    exit 1
+fi
+
 echo "built: $ROOT/dist/yaesu-hedden-cat"

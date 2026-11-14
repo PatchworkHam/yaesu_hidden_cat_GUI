@@ -6,6 +6,7 @@ are bundled into the executable and resolved relative to the package directory
 at runtime.
 """
 from pathlib import Path
+import sys
 
 ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
@@ -40,9 +41,9 @@ a = Analysis(
     optimize=1,
 )
 
-# Tk's optional BLT extension is pulled in by the tkinter hook but never loaded;
-# dropping it saves ~600 kB compressed without affecting the UI.
-a.binaries = [entry for entry in a.binaries if not entry[0].startswith("libBLT")]
+# The tkinter extension on some distributions is linked against BLT, so it must
+# stay inside the onefile archive; stripping it makes the binary depend on the
+# build machine's system BLT and fail elsewhere.
 
 pyz = PYZ(a.pure)
 
@@ -55,7 +56,7 @@ exe = EXE(
     name="yaesu-hedden-cat",
     debug=False,
     bootloader_ignore_signals=False,
-    strip=False,
+    strip=sys.platform.startswith("linux"),
     upx=False,
     runtime_tmpdir=None,
     console=True,

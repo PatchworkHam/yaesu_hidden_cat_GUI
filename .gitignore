@@ -26,6 +26,7 @@ build/
 
 # 编辑器 / 系统文件
 .vscode/
+todo.md
 .idea/
 *.swp
 *.swo

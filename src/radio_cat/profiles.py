@@ -13,17 +13,13 @@ APP_DIR = Path(__file__).resolve().parent
 PROFILE_DIR = APP_DIR / "profiles"
 PROFILES_PATH = PROFILE_DIR
 
-# 所有受支持的 Yaesu 机型外部 FRAM 均为 32 KiB；该边界在机型配置之外统一维护。
+# 所有受支持的 Yaesu 机型外部 FRAM 均为 32 KiB。
 FRAM_ADDRESS_MIN = 0x0000
 FRAM_ADDRESS_MAX = 0x7FFF
 
-# 所有机型一致的数据内置；机型 JSON 只需保留差异项。
+# CW 槽位（所有机型一致，内置默认值）。
 BUILTIN_PROFILE_DEFAULTS = {
     "cw_messages": {"slots": 5, "max_chars": 50},
-}
-BUILTIN_CAPABILITIES = {
-    "km_read": True,
-    "km_write": True,
 }
 
 
@@ -75,21 +71,6 @@ def validate_profile(item: dict) -> None:
     serial_cfg = item.get("serial", {})
     if not isinstance(serial_cfg, dict):
         raise ValueError("serial must be an object")
-    stopbits = serial_cfg.get("stop_bits")
-    if stopbits is not None and stopbits not in (1, 2):
-        raise ValueError("serial.stop_bits must be 1, 2 or null")
-    bits = serial_cfg.get("data_bits")
-    if bits is not None and bits not in (5, 6, 7, 8):
-        raise ValueError("serial.data_bits must be 5, 6, 7, 8 or null")
-    parity = serial_cfg.get("parity")
-    if parity is not None and str(parity).upper() not in ("N", "E", "O", "M", "S"):
-        raise ValueError("serial.parity must be N/E/O/M/S or null")
-    mode = serial_cfg.get("flow_control_mode")
-    if mode is not None and mode not in ("none", "rtscts", "xonxoff", "dsrdtr"):
-        raise ValueError("serial.flow_control_mode is invalid")
-    baud = serial_cfg.get("baud_default")
-    if baud is not None and (not isinstance(baud, int) or baud <= 0):
-        raise ValueError("serial.baud_default must be a positive integer or null")
     fram = item.get("fram", {})
     if not isinstance(fram, dict):
         raise ValueError("fram must be an object")
@@ -171,9 +152,6 @@ def load_rig_profiles() -> dict:
                     raise ValueError("profile root must be an object")
                 for key, value in BUILTIN_PROFILE_DEFAULTS.items():
                     item.setdefault(key, json.loads(json.dumps(value)))
-                caps = item.setdefault("capabilities", {})
-                for key, value in BUILTIN_CAPABILITIES.items():
-                    caps.setdefault(key, value)
                 validate_profile(item)
                 profiles.append(item)
             except (OSError, ValueError) as exc:
@@ -186,7 +164,7 @@ def save_rig_profiles(obj: dict) -> None:
     """Save each profile as an independent JSON file; never overwrite other models."""
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     for item in obj.get("profiles", []):
-        validate_profile(item)   # 结构不合法的配置直接拒绝，不写盘
+        validate_profile(item)   # 结构不合法的配置直接拒绝
         pid = str(item.get("id", "")).strip()
         path = PROFILE_DIR / f"{pid}.json"
         with path.open("w", encoding="utf-8") as fp:

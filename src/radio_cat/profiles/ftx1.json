@@ -1,6 +1,6 @@
 {
   "id": "ftx1",
-  "name": "Yaesu FTX-1 (MAIN V01-13)",
+  "name": "Yaesu FTX-1",
   "cat_id": "0840",
   "ve_magic": "0",
   "service_code": "0001",
@@ -202,7 +202,7 @@
         },
         "0x25BA": {
           "name": "JPN_H",
-          "row": 2,
+          "row": 0,
           "bands": [
             [
               1.8,
@@ -909,7 +909,7 @@
     "length": 255
   },
   "service_menu": {
-    "item_count": 255,
+    "item_count": 195,
     "index_addr": null,
     "subcode_addr": null,
     "default_variant": "100w",

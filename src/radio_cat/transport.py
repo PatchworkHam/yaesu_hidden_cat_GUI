@@ -22,7 +22,7 @@ from .profiles import FRAM_ADDRESS_MIN, FRAM_ADDRESS_MAX, get_rig_value
 __all__ = [
     "serial", "list_ports",
     "CatError", "CatNotOpen", "CatTimeout",
-    "sp_frame", "hexs", "ascii_view", "hexs_ascii",
+    "sp_frame", "sp_data_byte", "hexs", "ascii_view", "hexs_ascii",
     "SerialLink", "HiddenCat",
 ]
 
@@ -43,6 +43,11 @@ def sp_frame(body: bytes) -> bytes:
     head = b"SP" + bytes(body)
     chk = sum(head) & 0xFF
     return head + bytes([chk]) + b";"
+
+
+def sp_data_byte(reply: bytes, sp_mode: str) -> int:
+    """SPR/SPr 回包的数据字节：单字节在 [5]，成对在 [6]。"""
+    return reply[5] if str(sp_mode).lower() == "single_byte" else reply[6]
 
 
 def hexs(b: bytes, sep: str = " ") -> str:
@@ -72,6 +77,7 @@ class SerialLink:
         self._rx = bytearray()   # 收包缓冲：拆掉一次读取超出回包的字节
         self.lock = threading.RLock()
         self.port = None
+        self.is_tcp = False
         self.baud = None
         self.stopbits = None
         self.bytesize = None
@@ -85,7 +91,8 @@ class SerialLink:
         return self.ser is not None and getattr(self.ser, "is_open", False)
 
     def open(self, port: str, baud: int, stopbits: int, *,
-             bytesize: int, parity: str, flow_control_mode: str):
+             bytesize: int, parity: str, flow_control_mode: str,
+             tcp: bool = False):
         if serial is None:
             raise CatError("未安装 pyserial，请先 `pip install pyserial`")
         if stopbits not in (1, 2):
@@ -101,13 +108,25 @@ class SerialLink:
         if mode not in ("none", "rtscts", "xonxoff", "dsrdtr"):
             raise ValueError("不支持的流控模式")
         self.close()
-        self.ser = serial.Serial(
-            port=port, baudrate=baud, bytesize=bytesize, parity=parity,
-            stopbits=stopbits, timeout=0.05,
-            rtscts=(mode == "rtscts"), xonxoff=(mode == "xonxoff"),
-            dsrdtr=(mode == "dsrdtr"))
-        self.port, self.baud, self.stopbits = port, baud, stopbits
+        target = port.strip()
+        if tcp:
+            if target.startswith("tcp://"):
+                target = "socket://" + target[len("tcp://"):]
+            elif "://" not in target:
+                host, _, port_text = target.rpartition(":")
+                if not host or not port_text.isdigit() or not 0 < int(port_text) < 65536:
+                    raise ValueError("TCP 端点须为 host:port")
+                target = "socket://" + target
+            self.ser = serial.serial_for_url(target, baudrate=baud, timeout=0.05)
+        else:
+            self.ser = serial.Serial(
+                port=target, baudrate=baud, bytesize=bytesize, parity=parity,
+                stopbits=stopbits, timeout=0.05,
+                rtscts=(mode == "rtscts"), xonxoff=(mode == "xonxoff"),
+                dsrdtr=(mode == "dsrdtr"))
+        self.port, self.baud, self.stopbits = target, baud, stopbits
         self.bytesize, self.parity, self.flow_control_mode = bytesize, parity, mode
+        self.is_tcp = bool(tcp)
 
     def close(self) -> bool:
         """Close the port; return True if AI1; was sent to restore AI state."""
@@ -129,7 +148,17 @@ class SerialLink:
                     pass
             self.ser = None
             self._rx.clear()
+            self.is_tcp = False
         return restored
+
+    def describe(self) -> str:
+        """连接的显示文本：TCP 或本地串口参数。"""
+        if not self.is_open:
+            return "未连接"
+        if self.is_tcp:
+            return f"TCP {self.port}"
+        return (f"{self.port} @ {self.baud} {self.bytesize}{self.parity}{self.stopbits}"
+                f" / {self.flow_control_mode}")
 
     def write(self, data: bytes):
         if not self.is_open:
@@ -274,19 +303,15 @@ class HiddenCat:
         mode = str(get_rig_value(self.profile, "fram", "sp_mode", "pair")).lower()
         return mode if mode in ("pair", "single_byte") else "pair"
 
-    @staticmethod
-    def _ok(r: bytes) -> bool:
-        return r[:2] == b"A;"
-
-    @staticmethod
-    def _err(r: bytes) -> bool:
-        return r[:2] == b"?;"
+    def sp_data(self, reply: bytes) -> int:
+        """按当前 SP 宽度取回包数据字节。"""
+        return sp_data_byte(reply, self._sp_mode())
 
     # ---- ID / VE ----
     def id_read(self) -> bytes:
         """Standard CAT ID query; response length is configured per model."""
         n = get_rig_value(self.profile, "responses", "id_length")
-        return self._ascii("ID", expect=int(n) if isinstance(n, int) and n > 0 else None)
+        return self._ascii("ID", expect=int(n) if n else None)
 
     def ve(self) -> bytes:
         """VE version query using the selected profile's magic string and response length."""
@@ -368,8 +393,7 @@ class HiddenCat:
 
     # ---- KM: 键控消息存储（5 槽，每槽 ≤50 字符） ----
     def _km_slots(self) -> int:
-        n = get_rig_value(self.profile, "cw_messages", "slots", 5)
-        return int(n) if isinstance(n, int) and n > 0 else 5
+        return int(get_rig_value(self.profile, "cw_messages", "slots", 5))
 
     def _km_check_slot(self, slot: int) -> int:
         slot = int(slot)
@@ -378,12 +402,9 @@ class HiddenCat:
         return slot
 
     def _km_max_chars(self) -> int:
-        n = get_rig_value(self.profile, "cw_messages", "max_chars", 50)
-        return int(n) if isinstance(n, int) and n > 0 else 50
+        return int(get_rig_value(self.profile, "cw_messages", "max_chars", 50))
 
     def km_read(self, slot: int) -> str:
-        if not get_rig_value(self.profile, "capabilities", "km_read", False):
-            raise CatError("当前机型配置未启用 KM 读取")
         slot = self._km_check_slot(slot)
         r = self._ascii(f"KM{slot}", expect=None,
                         timeout=self._t_for(self._km_max_chars() + 6, 0.5))
@@ -396,8 +417,6 @@ class HiddenCat:
         return text.split("}", 1)[0].rstrip(" ")
 
     def km_write(self, slot: int, text: str) -> bytes:
-        if not get_rig_value(self.profile, "capabilities", "km_write", False):
-            raise CatError("当前机型配置未启用 KM 写入")
         slot = self._km_check_slot(slot)
         if any(ord(ch) > 0x7F for ch in text):
             raise ValueError("CW 消息只接受 ASCII 字符")
@@ -445,12 +464,13 @@ class HiddenCat:
         allowed = self._pe_allowed_positions()
         if any(str(x) not in allowed[i] for i, x in enumerate((s0, s1, m))):
             raise ValueError("PE 选择子不在当前机型配置范围内")
-        n = int(get_rig_value(self.profile, "responses", "pe_length", 0))
-        if n <= 0:
-            raise CatError("当前机型配置未提供 PE 回包长度")
-        r = self._ascii(f"PE{s0}{s1}{m}", expect=n)
-        if r[:2] == b"?;":
+        n = int(get_rig_value(self.profile, "responses", "pe_length"))
+        self.link.write(f"PE{s0}{s1}{m}".encode("ascii") + b";")
+        r = self.link.read_until(b";", self._t_for(n, 0.6))
+        if r == b"?;":
             return None
+        if len(r) != n:
+            raise CatTimeout(f"PE 回包长度 {len(r)}，期望 {n}；已收: {hexs(r)}")
         return r
 
     def pe_write_raw(self, params: str) -> bytes:
@@ -851,7 +871,7 @@ class HiddenCat:
             if cancel is not None and cancel.is_set():
                 raise CatError("已取消")
             r = self.spr_table(addr)
-            buf.append(r[5] if self._sp_mode() == "single_byte" else r[6])
+            buf.append(self.sp_data(r))
             if progress and (i % 16 == 0 or i == total - 1):
                 progress(i + 1, total)
         return bytes(buf)
