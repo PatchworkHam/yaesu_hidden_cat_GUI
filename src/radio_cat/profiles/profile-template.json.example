@@ -25,7 +25,6 @@
   },
   "fram": {
     "config_pair_addr": null,
-    "region_labels": {},
     "sp_mode": "pair"
   },
   "power": {
@@ -43,15 +42,16 @@
     "mode_tables": {},
     "ts_invalid": [],
     "ts_conditional": {},
-    "ac_write": {
-      "items": [],
-      "targets": {}
-    },
     "model": "bitfield",
+    "class_flags": {
+      "exclusive": true,
+      "on": 1,
+      "off": 0,
+      "note": "",
+      "items": []
+    },
     "region": {
-      "id_addr": null,
       "codes": {},
-      "dev_code": null,
       "cap_rows": []
     },
     "continuous": {
@@ -110,7 +110,6 @@
     "jp_write": false,
     "power_config_read": false,
     "power_class_write": false,
-    "power_ac_write": false,
     "ts_exp_write": false,
     "full_backup": false,
     "fd_read": false,
@@ -128,5 +127,53 @@
     "spsdr": false
   },
   "hidden_commands": [],
+  "submodules": [
+    {
+      "id": "",
+      "name": "",
+      "frame_prefix": "",
+      "note": "",
+      "forward": {
+        "command": "",
+        "direction": "W",
+        "key": "",
+        "key_from_payload": true,
+        "max_payload": 32
+      },
+      "direct": {
+        "read_command": "",
+        "read_key": "",
+        "read_response_length": null,
+        "read_value_offset": null,
+        "read_value_length": null,
+        "read_warning": "",
+        "write_command": "",
+        "write_key": "",
+        "write_value_length": 4,
+        "write_complement": true
+      },
+      "ops": {
+        "write_byte": {
+          "name": "MW"
+        },
+        "read_word": {
+          "name": "MR"
+        }
+      },
+      "fields": [
+        {
+          "id": "",
+          "name": "",
+          "offset": 0,
+          "size": 1,
+          "endian": "big",
+          "values": {},
+          "write": {
+            "op": "write_byte"
+          }
+        }
+      ]
+    }
+  ],
   "verified": false
 }

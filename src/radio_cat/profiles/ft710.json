@@ -9,14 +9,12 @@
     "fram_raw_access": true,
     "fram_raw_write": true,
     "fram_full_read": true,
-    "settings_table": true,
     "service_menu": true,
     "service_mode": true,
     "pe_calibration": true,
     "jp_write": true,
     "power_config_read": false,
     "power_class_write": false,
-    "power_ac_write": false,
     "ts_exp_write": false,
     "full_backup": true,
     "fd_read": true,
@@ -60,7 +58,6 @@
     "kt_length": null,
     "spm_tr_length": 41,
     "spm_t2_length": null,
-    "spn_length": null,
     "pe_length": 9,
     "spsdr_length": null
   },
@@ -109,9 +106,8 @@
     }
   },
   "power": {
-    "model": "region_continuous",
+    "model": "region",
     "region": {
-      "id_addr": 271,
       "codes": {
         "0x4380": {
           "name": "B2(EU)",
@@ -650,7 +646,6 @@
           ]
         }
       },
-      "dev_code": "0x1CB9",
       "cap_rows": [
         [
           100,
@@ -722,7 +717,8 @@
           25,
           25
         ]
-      ]
+      ],
+      "note": "FT-710 的区域码受 P51 跳线约束：JP 写入会把宽码折回窄码，start-mode 1/7 也可能被跳线归一化；未列出的码没有 TX 表。"
     }
   },
   "hidden_commands": [
@@ -736,21 +732,23 @@
     "JP"
   ],
   "settings_table": {
-    "base_addr": 18009,
     "start_addr": 10,
     "end_addr": 270,
     "length": 261
   },
   "service_menu": {
-    "item_count": 261,
-    "index_addr": null,
-    "subcode_addr": null,
-    "apply_kind_labels": {
-      "item": "直接项值（FRAM 0x000A+N）"
+    "spn": {
+      "format": "index_rw",
+      "index_base": 1,
+      "read": true,
+      "read_length": 6,
+      "save_rw": "S",
+      "save_writes_value": true
     }
   },
   "service_mode": {
     "enter_value": 0
   },
-  "verified": false
+  "verified": false,
+  "submodules": []
 }

@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Backup/restore and filesystem-oriented operations, separate from UI and CAT transport."""
+"""备份/恢复与文件操作，不依赖界面与 CAT 传输层。"""
 from __future__ import annotations
 
 import datetime
 import json
 import os
 from pathlib import Path
-from .core import (
-    BACKUP_FORMAT, BACKUP_VERSION, CatError, HiddenCat,
-    FRAM_ADDRESS_MIN, FRAM_ADDRESS_MAX,
-    get_rig_value,
-)
+from .core import BACKUP_FORMAT, BACKUP_VERSION
+from .profiles import FRAM_ADDRESS_MIN, FRAM_ADDRESS_MAX, get_rig_value
+from .transport import CatError, HiddenCat
 
 
 
 def load_json(path) -> dict:
-    """Read a UTF-8 JSON file with a context-managed file handle."""
     with open(path, "r", encoding="utf-8") as fp:
         value = json.load(fp)
     if not isinstance(value, dict):
@@ -24,21 +21,24 @@ def load_json(path) -> dict:
     return value
 
 
-def save_json(path, value: dict, *, indent: int = 2) -> None:
-    """Atomically write a UTF-8 JSON object."""
+def _atomic_write(path, data, mode: str) -> None:
     target = Path(path)
     temp = target.with_name(target.name + ".tmp")
     try:
-        with open(temp, "w", encoding="utf-8", newline="\n") as fp:
-            json.dump(value, fp, ensure_ascii=False, indent=indent)
-            fp.write("\n")
+        with open(temp, mode, encoding=None if "b" in mode else "utf-8",
+                  newline=None if "b" in mode else "\n") as fp:
+            fp.write(data)
         os.replace(temp, target)
     except Exception:
         try:
             temp.unlink(missing_ok=True)
-        except Exception:
+        except OSError:
             pass
         raise
+
+
+def save_json(path, value: dict, *, indent: int = 2) -> None:
+    _atomic_write(path, json.dumps(value, ensure_ascii=False, indent=indent) + "\n", "w")
 
 
 def load_bytes(path) -> bytes:
@@ -47,18 +47,7 @@ def load_bytes(path) -> bytes:
 
 
 def save_bytes(path, value: bytes) -> None:
-    target = Path(path)
-    temp = target.with_name(target.name + ".tmp")
-    try:
-        with open(temp, "wb") as fp:
-            fp.write(value)
-        os.replace(temp, target)
-    except Exception:
-        try:
-            temp.unlink(missing_ok=True)
-        except Exception:
-            pass
-        raise
+    _atomic_write(path, value, "wb")
 
 
 # 外部 FRAM 导出使用 TI-TXT：@地址 + 十六进制字节 + q，地址随文件保存。
@@ -67,7 +56,6 @@ FRAM_TI_TXT_LINE = 16
 
 def pack_fram_ti_txt(known: bytearray, data: bytearray,
                      line_bytes: int = FRAM_TI_TXT_LINE) -> str:
-    """把已知字节按连续区间打包为 TI-TXT 文本。"""
     if len(known) != len(data):
         raise ValueError("TI-TXT 打包要求 known 与 data 长度一致")
     runs, start = [], None
@@ -90,7 +78,6 @@ def pack_fram_ti_txt(known: bytearray, data: bytearray,
 
 
 def parse_fram_ti_txt(text: str) -> list[tuple[int, bytes]]:
-    """解析 TI-TXT，返回 (地址, 数据) 区间列表。"""
     text = str(text).lstrip("\ufeff")
     runs, current, buf = [], None, bytearray()
 
@@ -136,30 +123,9 @@ def _iso_now() -> str:
 
 
 def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
-    """按 opts 采集数据并返回备份字典。opts 键见 GUI。"""
     data = {}
-    steps = []
-    if opts.get("ve"):
-        steps.append("ve")
-    if opts.get("fd"):
-        steps.append("fd")
-    if opts.get("kt"):
-        steps.append("kt")
-    if opts.get("pe"):
-        steps.append("pe")
-    if opts.get("table"):
-        steps.append("table")
-    if opts.get("e0"):
-        steps.append("e0")
-    if opts.get("e8"):
-        steps.append("e8")
-    if opts.get("jp"):
-        steps.append("jp")
-    if opts.get("mem"):
-        steps.append("mem")
-    if opts.get("spard"):
-        steps.append("spard")
-
+    steps = [k for k in ("ve", "fd", "kt", "pe", "table", "e0", "e8", "jp", "mem", "spard")
+             if opts.get(k)]
     total = len(steps) or 1
     if not steps:
         data["backup"] = {"error": "No backup sections selected"}
@@ -214,13 +180,16 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
 
         elif s == "table":
             try:
-                tb = cat.read_settings_table(
+                start = get_rig_value(cat.profile, "settings_table", "start_addr")
+                end = get_rig_value(cat.profile, "settings_table", "end_addr")
+                if start is None or end is None:
+                    raise CatError("当前机型未配置设置表 FRAM 范围")
+                tb = cat.read_fram(
+                    int(start), int(end),
                     progress=(lambda a, b: progress(si, total, f"设置表 {a}/{b}", a, b)
                               if progress else None),
-                    cancel=cancel)
+                    cancel=cancel, strict=True)
                 data["settings_table"] = {
-                    "base": (f"0x{get_rig_value(cat.profile, 'settings_table', 'base_addr'):04X}"
-                             if get_rig_value(cat.profile, "settings_table", "base_addr") is not None else None),
                     "start_addr": (f"0x{get_rig_value(cat.profile, 'settings_table', 'start_addr'):04X}"
                                    if get_rig_value(cat.profile, "settings_table", "start_addr") is not None else None),
                     "end_addr": (f"0x{get_rig_value(cat.profile, 'settings_table', 'end_addr'):04X}"
@@ -304,42 +273,34 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
     }
 
 
+def _restore(cat: HiddenCat, start: int, data: bytes, progress, cancel,
+             verify: bool | None) -> int:
+    cat.write_fram(start, data, progress=progress, cancel=cancel)
+    if verify is None:
+        verify = cat._sp_mode() == "single_byte"
+    if verify:
+        back = cat.read_fram(start, start + len(data) - 1, cancel=cancel, strict=True)
+        if back != data:
+            bad = [i for i, (a, b) in enumerate(zip(data, back)) if a != b]
+            raise CatError(f"写回校验失败：{len(bad)} 处不一致，例如偏移 {bad[:8]}")
+    return len(data)
+
+
 def restore_table(cat: HiddenCat, table: bytes, progress=None, cancel=None,
-                  verify=True) -> int:
-    """按当前机型配置长度逐字节写回设置表(SPw)，返回写入字节数。"""
+                  verify: bool | None = None) -> int:
     start = get_rig_value(cat.profile, "settings_table", "start_addr")
     expected_len = get_rig_value(cat.profile, "settings_table", "length")
     if start is None or expected_len is None:
         raise CatError("当前机型未配置可恢复的设置表")
     if len(table) != int(expected_len):
         raise ValueError(f"设置表长度必须为 {expected_len} 字节，收到 {len(table)}")
-    start = int(start)
-    total = len(table)
-    for i, addr in enumerate(range(start, start + total)):
-        if cancel is not None and cancel.is_set():
-            raise CatError("已取消")
-        cat.spw_table(addr, table[i])
-        if progress and (i % 8 == 0 or i == total - 1):
-            progress(i + 1, total)
-    if verify:
-        back = cat.read_settings_table(cancel=cancel)
-        if back != table:
-            bad = [i for i in range(total) if back[i] != table[i]]
-            raise CatError(f"写回校验失败，{len(bad)} 处不一致，例如偏移 {bad[:8]}")
-    return total
+    return _restore(cat, int(start), table, progress, cancel, verify)
 
 
 def restore_fram(cat: HiddenCat, start: int, mem: bytes, progress=None, cancel=None,
-                 verify: bool = True) -> int:
-    """按机型 SP 宽度写回外部 FRAM，并按字节回读校验。"""
+                 verify: bool | None = None) -> int:
     if not mem:
         raise ValueError("FRAM 恢复数据不能为空")
-    cat.write_fram(start, mem, progress=progress, cancel=cancel)
-    if verify:
-        back = cat.read_fram(start, start + len(mem) - 1, cancel=cancel, strict=True)
-        if back != mem:
-            bad = [i for i, (expected, actual) in enumerate(zip(mem, back)) if expected != actual]
-            raise CatError(f"FRAM 写回校验失败，{len(bad)} 处不一致，例如偏移 {bad[:8]}")
-    return len(mem)
+    return _restore(cat, start, mem, progress, cancel, verify)
 
 

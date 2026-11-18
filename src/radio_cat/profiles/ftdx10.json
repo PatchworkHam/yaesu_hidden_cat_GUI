@@ -15,7 +15,6 @@
     "spm_tr": true,
     "spm_t2": true,
     "ts_exp_write": true,
-    "settings_table": true,
     "fram_full_read": true,
     "quick_commands": true,
     "fram_raw_access": true,
@@ -25,7 +24,6 @@
     "fd_write": true,
     "power_config_read": true,
     "power_class_write": true,
-    "power_ac_write": false,
     "kt_read": true,
     "fd_read": true,
     "kt_write": true,
@@ -431,7 +429,6 @@
     }
   },
   "settings_table": {
-    "base_addr": 16755016,
     "start_addr": 10,
     "end_addr": 380,
     "length": 371
@@ -452,7 +449,6 @@
     "kt_length": 6,
     "spm_tr_length": 14,
     "spm_t2_length": 16,
-    "spn_length": 7,
     "pe_length": 9,
     "spsdr_length": 9
   },
@@ -481,16 +477,11 @@
     "address_end": 16755682
   },
   "service_menu": {
-    "item_count": 294,
-    "index_addr": 836,
-    "subcode_addr": 838,
-    "apply_kind_labels": {
-      "item": "普通项（设置表源值）",
-      "special_11": "特殊 11 字节表头",
-      "shared_54": "共享 54 字节区块",
-      "meter_vdd": "仪表 VDD 表头",
-      "meter_alc": "仪表 ALC 表头",
-      "meter_idd": "仪表 IDD 表头"
+    "spn": {
+      "format": "h8_sentinel",
+      "index_base": 0,
+      "read": true,
+      "read_length": 7
     }
   },
   "service_mode": {

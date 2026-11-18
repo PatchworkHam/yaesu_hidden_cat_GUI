@@ -15,7 +15,6 @@
     "spm_tr": true,
     "spm_t2": false,
     "ts_exp_write": true,
-    "settings_table": true,
     "fram_full_read": true,
     "quick_commands": true,
     "fram_raw_access": true,
@@ -25,7 +24,6 @@
     "fd_write": false,
     "power_config_read": true,
     "power_class_write": true,
-    "power_ac_write": false,
     "kt_read": false,
     "fd_read": false,
     "kt_write": false,
@@ -54,7 +52,10 @@
     "ts_mask": 7,
     "exp_mask": 96,
     "exp_value": 96,
-    "exp_on_values": [64, 96],
+    "exp_on_values": [
+      64,
+      96
+    ],
     "mode_labels": {
       "0": "TS 频段组合",
       "32": "宽 HF（1.8–30 有缺口 + 50–54）",
@@ -414,11 +415,7 @@
     "exp_table": [
       [
         1.8,
-        30.0
-      ],
-      [
-        50.0,
-        54.0
+        56.0
       ]
     ],
     "mode_tables": {
@@ -483,7 +480,6 @@
     }
   },
   "settings_table": {
-    "base_addr": 16747426,
     "start_addr": 10,
     "end_addr": 311,
     "length": 302
@@ -504,7 +500,6 @@
     "kt_length": null,
     "spm_tr_length": 14,
     "spm_t2_length": null,
-    "spn_length": 7,
     "pe_length": 9,
     "spsdr_length": null
   },
@@ -550,11 +545,11 @@
     }
   },
   "service_menu": {
-    "item_count": 226,
-    "index_addr": 404,
-    "subcode_addr": 406,
-    "apply_kind_labels": {
-      "item": "直接项值（FRAM 0x000A+N）"
+    "spn": {
+      "format": "h8",
+      "index_base": 0,
+      "read": true,
+      "read_length": 7
     }
   },
   "service_mode": {

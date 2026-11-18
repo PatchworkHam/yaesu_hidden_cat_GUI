@@ -1,1 +1,1 @@
-"""User interface package."""
+"""界面包。"""

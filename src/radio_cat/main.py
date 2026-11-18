@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Application entry point."""
+"""应用入口。"""
 import argparse
 import sys
 
-from .core import *
 from .ui.main_window import launch_gui
 
 
 def build_argparser():
-    p = argparse.ArgumentParser(description="Yaesu Hedden CAT")
+    p = argparse.ArgumentParser(description="Yaesu hidden CAT")
     p.add_argument("-v", "--verbose", action="store_true",
                    help="stdout输出调试信息")
     return p
