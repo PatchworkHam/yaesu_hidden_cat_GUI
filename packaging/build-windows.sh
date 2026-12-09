@@ -80,6 +80,7 @@ STAGE_WIN="$(winepath -w "$STAGE")"
 STAGE_SRC="$(winepath -w "$STAGE/src")"
 PROFILES_WIN="$(winepath -w "$STAGE/src/radio_cat/profiles")"
 DATA_WIN="$(winepath -w "$STAGE/src/radio_cat/data")"
+LANG_WIN="$(winepath -w "$STAGE/src/radio_cat/lang")"
 
 EXCLUDES=(
     asyncio concurrent multiprocessing decimal doctest lib2to3 pydoc pydoc_data
@@ -103,6 +104,7 @@ wine "$PYDIR\\python.exe" -m nuitka \
     --enable-plugin=tk-inter \
     --include-data-dir="$PROFILES_WIN=radio_cat/profiles" \
     --include-data-dir="$DATA_WIN=radio_cat/data" \
+    --include-data-dir="$LANG_WIN=radio_cat/lang" \
     "${EXCLUDE_ARGS[@]}" \
     --python-flag=-OO \
     --lto=yes \

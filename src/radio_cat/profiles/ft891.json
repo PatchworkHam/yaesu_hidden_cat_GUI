@@ -57,10 +57,10 @@
       96
     ],
     "mode_labels": {
-      "0": "TS 频段组合",
-      "32": "宽 HF（1.8–30 有缺口 + 50–54）",
-      "64": "EXP 等价（1.8–30 + 50–54）",
-      "96": "EXP / 服务范围（1.8–56）"
+      "0": "$config.ts_band_combination",
+      "32": "$config.wide_hf_1_8_30_with_gaps_50_54",
+      "64": "$config.exp_equivalent_1_8_30_50_54",
+      "96": "$config.exp_service_range_1_8_56"
     },
     "ts_tables": {
       "0": [

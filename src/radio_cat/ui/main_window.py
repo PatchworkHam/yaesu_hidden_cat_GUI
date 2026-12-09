@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 
+from .. import i18n
 from ..core import (APP_TITLE, APP_VERSION, BACKUP_FORMAT, BUTTON_TIPS,
                     BACKUP_ITEM_TIPS, ToolTip)
 from ..profiles import (FRAM_ADDRESS_MIN, FRAM_ADDRESS_MAX, get_rig_value,
@@ -20,7 +21,9 @@ from ..transport import (CatError, SerialLink, HiddenCat, hexs_ascii, sp_frame,
 from ..file_ops import (make_backup, restore_table, restore_fram, load_json, save_json,
                         load_bytes, save_bytes, pack_fram_ti_txt, parse_fram_ti_txt)
 
-_CONFIDENCE_CN = {"confirmed": "已确认", "inferred": "推断", "unknown": "未确认"}
+_CONFIDENCE_KEYS = {"confirmed": "common.confirmed",
+                    "inferred": "common.inferred",
+                    "unknown": "common.unconfirmed"}
 _FRAM_ADDR_RE = re.compile(r"^(?:0[xX])?([0-9A-Fa-f]{1,4})$")
 _FRAM_BYTE_RE = re.compile(r"^[0-9A-Fa-f]{1,2}$")
 THEME = {"bg": "#F2F4F5", "panel": "#FFFFFF", "ink": "#1B2430",
@@ -72,8 +75,8 @@ def launch_gui(verbose: bool = False):
             self._last_enabled_tab = None
             self._tab_guard = False
             self.last_backup = None
-            self.detected_device_id = "未查询"
-            self.detected_version = "未查询"
+            self.detected_device_id = ""
+            self.detected_version = ""
 
             # 机型相关值与可选映射全部来自外部配置。
             self.profile_data = load_rig_profiles()
@@ -98,10 +101,11 @@ def launch_gui(verbose: bool = False):
             self.km_loaded = {}
 
             self._build()
+            self._build_menu()
             self.protocol("WM_DELETE_WINDOW", self._on_close)
             self.after(80, self._poll)
             if serial is None:
-                self.log("未检测到 pyserial，请先 `pip install pyserial`")
+                self.log(i18n.tr('common.pyserial_not_detected_run_pip_install_pyserial'))
 
         def _setup_style(self):
             style = ttk.Style(self)
@@ -156,7 +160,7 @@ def launch_gui(verbose: bool = False):
             levels = self._cfg("power", "levels", {})
             mask = int(self._cfg("power", "power_mask", 0))
             return next((str(label) for label, value in levels.items()
-                         if int(value) == (int(bits) & mask)), "未知功率等级")
+                         if int(value) == (int(bits) & mask)), i18n.tr('common.unknown_power_level'))
 
         def _ts_index_from_ui(self):
             return int(self.cmb_ts.get().strip().upper().replace("TS", ""))
@@ -164,7 +168,7 @@ def launch_gui(verbose: bool = False):
         def _ts_note(self, ts):
             invalid = self._cfg("power", "ts_invalid", []) or []
             if any(int(x) == int(ts) for x in invalid):
-                return "资料标为无效"
+                return i18n.tr('common.marked_invalid_in_documentation')
             return str((self._cfg("power", "ts_conditional", {}) or {}).get(str(ts)) or "")
 
         def _ts_label(self, ts):
@@ -227,8 +231,9 @@ def launch_gui(verbose: bool = False):
                         lambda e: (canvas.itemconfigure(win, width=e.width), sync()))
             self._wheel_scroll(canvas, canvas)
 
-        def _scroll_tab(self, title):
+        def _scroll_tab(self, title, key=None):
             outer = ttk.Frame(self.nb, padding=6)
+            outer._i18n_tab = key
             self.nb.add(outer, text=title)
             canvas = tk.Canvas(outer, highlightthickness=0, bg=THEME["bg"])
             bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
@@ -259,6 +264,73 @@ def launch_gui(verbose: bool = False):
                 e.insert(0, value)
             e.pack(side="left", padx=4)
             return e
+
+        def _retranslate_widgets(self, root, reverse):
+            for w in root.winfo_children():
+                try:
+                    name = str(w.cget("textvariable"))
+                except tk.TclError:
+                    name = ""
+                if name:
+                    value = str(self.getvar(name))
+                    key = reverse.get(value)
+                    if key:
+                        self.setvar(name, i18n.tr(key))
+                else:
+                    try:
+                        text = str(w.cget("text"))
+                    except tk.TclError:
+                        text = ""
+                    key = reverse.get(text)
+                    if key:
+                        w.configure(text=i18n.tr(key))
+                if isinstance(w, ttk.Treeview):
+                    for col in w["columns"]:
+                        key = reverse.get(str(w.heading(col, "text")))
+                        if key:
+                            w.heading(col, text=i18n.tr(key))
+                self._retranslate_widgets(w, reverse)
+
+        def _reload_config_texts(self):
+            pid = getattr(self, "current_profile_id", "")
+            self.profile_data = load_rig_profiles()
+            profile = next((item for item in self.profile_data.get("profiles", [])
+                            if item.get("id") == pid), None)
+            if profile is None:
+                return
+            self.active_profile = dict(profile)
+            self.cat.set_profile(self.active_profile)
+            self.fram_regions = load_fram_regions(profile)
+            self.service_items = load_service_items(profile, self.service_variant)
+            if hasattr(self, "cmb_profile"):
+                values = self._profile_names()
+                self.cmb_profile.configure(values=values)
+                self.cmb_profile.set(profile.get("name", profile.get("id", "")))
+            self._refresh_profile_dependent_widgets()
+
+        def _on_language_change(self, name=None, _event=None):
+            reverse = {value: key for key, value in i18n.catalog().items()}
+            i18n.set_language(name or i18n.LANGUAGE)
+            self.var_lang.set(i18n.LANGUAGE)
+            self._retranslate_widgets(self, reverse)
+            for slot, label in enumerate(getattr(self, "km_slot_labels", []), 1):
+                label.configure(text=i18n.tr('misc.slot_0').format(slot))
+            self._reload_config_texts()
+            for tab in self.nb.tabs():
+                key = getattr(self.nametowidget(tab), "_i18n_tab", None)
+                if key:
+                    self.nb.tab(tab, text=i18n.tr(key))
+            self.btn_cancel.configure(text=i18n.tr("common.cancel"))
+            if hasattr(self, "btn_open"):
+                self.btn_open.configure(text=i18n.tr(
+                    "connect.close" if self.link.is_open else "connect.open"))
+            if hasattr(self, "cmb_link"):
+                values = (i18n.tr("connect.serial"), "TCP")
+                self.cmb_link.configure(values=values)
+                if self.cmb_link.get() != "TCP":
+                    self.cmb_link.set(values[0])
+            self._refresh_model_banner()
+            self._refresh_menu_texts()
 
         def ui(self, fn):
             self.uiq.put(fn)
@@ -335,7 +407,7 @@ def launch_gui(verbose: bool = False):
                     try:
                         fn()
                     except Exception as e:
-                        self.log(f"UI 回调错误: {e}")
+                        self.log(i18n.tr('common.ui_callback_error_0').format(e))
             except queue.Empty:
                 pass
             self.after(80, self._poll)
@@ -347,28 +419,53 @@ def launch_gui(verbose: bool = False):
 
         def bg(self, fn, done_msgs=None):
             if not self.link.is_open:
-                messagebox.showwarning(APP_TITLE, "请先在“连接”页打开串口。")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.open_the_serial_port_on_the_connect_tab_first'))
                 return
             if self.busy:
-                messagebox.showinfo(APP_TITLE, "有任务正在执行，请稍候或点击取消。")
+                messagebox.showinfo(APP_TITLE, i18n.tr('common.a_task_is_running_wait_or_click_cancel'))
                 return
             self.cancel.clear()
-            self._set_busy(True, "运行中…")
+            self._set_busy(True, i18n.tr("app.status.running"))
 
             def runner():
                 try:
                     fn(self.cat)
                 except Exception as e:  # noqa
-                    self.log(f"错误: {e}")
+                    self.log(i18n.tr('common.error_0').format(e))
                 finally:
-                    self._set_busy(False, "就绪")
+                    self._set_busy(False, i18n.tr("app.status.ready"))
             threading.Thread(target=runner, daemon=True).start()
 
         def on_cancel(self):
             self.cancel.set()
-            self.log("… 已请求取消")
+            self.log(i18n.tr('common.cancellation_requested'))
 
         # ---------------- 菜单 ----------------
+        def _build_menu(self):
+            m = tk.Menu(self)
+            hm = tk.Menu(m, tearoff=0)
+            hm.add_command(label=f"Yaesu Hidden CAT {APP_VERSION}", state="disabled")
+            hm.add_separator()
+            lm = tk.Menu(hm, tearoff=0)
+            self.var_lang = tk.StringVar(value=i18n.LANGUAGE)
+            for name in i18n.LANGUAGES:
+                lm.add_radiobutton(label=name, value=name, variable=self.var_lang,
+                                   command=lambda n=name: self._on_language_change(n))
+            hm.add_cascade(label=i18n.tr("menu.language"), menu=lm)
+            self._lang_entry = hm.index("end")
+            hm.add_separator()
+            hm.add_command(label=i18n.tr("menu.exit"), command=self._on_close)
+            self._exit_entry = hm.index("end")
+            m.add_cascade(label="|||", menu=hm)
+            self._menu = hm
+            self.config(menu=m)
+
+        def _refresh_menu_texts(self):
+            if getattr(self, "_menu", None) is None:
+                return
+            self._menu.entryconfigure(self._lang_entry, label=i18n.tr("menu.language"))
+            self._menu.entryconfigure(self._exit_entry, label=i18n.tr("menu.exit"))
+
         def _on_close(self):
             try:
                 self.link.close()
@@ -379,13 +476,13 @@ def launch_gui(verbose: bool = False):
         def _build(self):
             top = ttk.Frame(self, padding=(6, 4))
             top.pack(fill="x")
-            self.var_status = tk.StringVar(value="就绪")
+            self.var_status = tk.StringVar(value=i18n.tr("app.status.ready"))
             ttk.Label(top, textvariable=self.var_status, foreground="#054").pack(side="left")
-            self.btn_cancel = ttk.Button(top, text="取消任务", command=self.on_cancel,
-                                         state="disabled")
+            self.btn_cancel = ttk.Button(top, text=i18n.tr("common.cancel"),
+                                         command=self.on_cancel, state="disabled")
             self.btn_cancel.pack(side="right")
 
-            self.var_model_info = tk.StringVar(value="机型：未选择  |  设备：未连接")
+            self.var_model_info = tk.StringVar(value=i18n.tr("app.model.offline"))
             model_bar = ttk.Frame(self, padding=(8, 0, 8, 5))
             model_bar.pack(fill="x")
             ttk.Label(model_bar, textvariable=self.var_model_info, anchor="w").pack(side="left", fill="x", expand=True)
@@ -410,8 +507,9 @@ def launch_gui(verbose: bool = False):
             self.paned.add(log_box, stretch="always", minsize=110, height=170)
             bar = ttk.Frame(log_box)
             bar.pack(fill="x", padx=4, pady=(2, 0))
-            ttk.Label(bar, text="命令返回").pack(side="left")
-            ttk.Button(bar, text="清空", command=self._clear_log).pack(side="right")
+            ttk.Label(bar, text=i18n.tr("app.command_return")).pack(side="left")
+            ttk.Button(bar, text=i18n.tr("common.clear"),
+                       command=self._clear_log).pack(side="right")
             log_body = ttk.Frame(log_box)
             log_body.pack(fill="both", expand=True, padx=4, pady=(2, 4))
             log_body.rowconfigure(0, weight=1)
@@ -438,22 +536,23 @@ def launch_gui(verbose: bool = False):
                     yield c
                     yield from walk(c)
 
+            label_tips = [(i18n.tr(key), tip_key) for key, tip_key in BUTTON_TIPS.items()]
             for w in walk(self):
                 try:
                     txt = str(w.cget("text"))
                 except Exception:
                     continue
-                tip = next((tip for key, tip in BUTTON_TIPS.items()
-                            if txt == key or txt.startswith(key + " ")), None)
-                if tip:
-                    ToolTip(w, tip)
-            for attr, tip in (
-                ("btn_term_ascii", "发送 CAT 文本命令（自动补结束符）并显示回包。"),
-                ("btn_term_hex", "高级功能：按原始字节发送协议帧。"),
+                for label, tip_key in label_tips:
+                    if txt == label or txt.startswith(label + " "):
+                        ToolTip(w, lambda key=tip_key: i18n.tr(key))
+                        break
+            for attr, tip_key in (
+                ("btn_term_ascii", 'common.send_a_cat_text_command_terminator_appended_auto'),
+                ("btn_term_hex", 'common.advanced_send_a_protocol_frame_as_raw_bytes'),
             ):
                 w = getattr(self, attr, None)
                 if w is not None:
-                    ToolTip(w, tip)
+                    ToolTip(w, lambda key=tip_key: i18n.tr(key))
 
         def _tree(self, parent, cols, headings, height):
             box = ttk.Frame(parent)
@@ -478,7 +577,7 @@ def launch_gui(verbose: bool = False):
                 try:
                     code, info = cat.region_read()
                     if code is None:
-                        raise CatError(f"地区码解析失败: {info.get('raw_hex', '')}")
+                        raise CatError(i18n.tr('common.region_code_parse_failed_0').format(info.get('raw_hex', '')))
                     state["region_code"] = code
                 except Exception as exc:
                     state["region_error"] = str(exc)
@@ -499,34 +598,35 @@ def launch_gui(verbose: bool = False):
             return state
 
         def _show_connect_status(self, state, version, profile):
-            lines = [f"设备版本: {version or '未知'}"]
+            lines = [i18n.tr('connect.device_version_0').format(version or i18n.tr('connect.unknown'))]
             power = profile.get("power", {}) or {}
             if state.get("region_error"):
-                lines.append(f"地区: 读取失败 ({state['region_error']})")
+                lines.append(i18n.tr('connect.region_read_failed_0').format(state['region_error']))
             elif state.get("region_code") is not None:
                 code = state["region_code"]
                 meta = (power.get("region", {}).get("codes", {}) or {}).get(f"0x{code:04X}", {})
                 self._show_region_state(code, meta)
-                lines.append(f"地区: {self._region_label(code, meta)}")
+                lines.append(i18n.tr('connect.region_0').format(self._region_label(code, meta)))
             elif state.get("cfg_pair"):
                 b0, b1 = state["cfg_pair"]
                 self._render_cfg(b0, b1)
-                lines.append(f"配置对: 0x{b0:02X} 0x{b1:02X}")
+                lines.append(i18n.tr('connect.config_pair_0x_0_0x_1').format(format(b0, '02X'), format(b1, '02X')))
             if state.get("class"):
                 self._render_class_values(state["class"])
                 items = (power.get("class_flags") or {}).get("items") or []
                 names = [str(i.get("name")) for i in items
                          if state["class"].get(str(i.get("id") or i.get("name")))]
-                lines.append("功率等级: " + ("、".join(names) if names else "未设置"))
+                lines.append(i18n.tr('connect.power_level') + ("、".join(names) if names else i18n.tr('connect.not_set')))
             self._out("\n".join(lines))
 
         # ---------------- Tab: 连接 ----------------
         def _tab_connect(self):
             f = ttk.Frame(self.nb, padding=10)
-            self.nb.add(f, text="连接")
+            f._i18n_tab = "tab.connect"
+            self.nb.add(f, text=i18n.tr("tab.connect"))
             model_row = ttk.Frame(f)
             model_row.pack(fill="x", pady=4)
-            ttk.Label(model_row, text="机型:").pack(side="left")
+            ttk.Label(model_row, text=i18n.tr("connect.model")).pack(side="left")
             self.cmb_profile = ttk.Combobox(
                 model_row, width=40, state="readonly",
                 values=self._profile_names())
@@ -536,9 +636,9 @@ def launch_gui(verbose: bool = False):
             self.cmb_profile.bind("<<ComboboxSelected>>", self.on_profile_change)
             row = ttk.Frame(f)
             row.pack(fill="x", pady=4)
-            ttk.Label(row, text="连接方式:").pack(side="left")
-            self.cmb_link = ttk.Combobox(row, width=6, state="readonly", values=("串口", "TCP"))
-            self.cmb_link.set("串口")
+            ttk.Label(row, text=i18n.tr("connect.mode")).pack(side="left")
+            self.cmb_link = ttk.Combobox(row, width=8, state="readonly", values=(i18n.tr("connect.serial"), "TCP"))
+            self.cmb_link.set(i18n.tr("connect.serial"))
             self.cmb_link.pack(side="left", padx=4)
             self.cmb_link.bind("<<ComboboxSelected>>", self._on_link_mode)
 
@@ -546,40 +646,40 @@ def launch_gui(verbose: bool = False):
             link_io = ttk.Frame(row)
             link_io.pack(side="left", fill="x", expand=True)
             self.port_box = ttk.Frame(link_io)
-            ttk.Label(self.port_box, text="端口:").pack(side="left", padx=(8, 2))
+            ttk.Label(self.port_box, text=i18n.tr("connect.port")).pack(side="left", padx=(8, 2))
             self.cmb_port = ttk.Combobox(self.port_box, width=22)
             self.cmb_port.pack(side="left", padx=4)
-            ttk.Button(self.port_box, text="刷新", command=self.refresh_ports).pack(side="left")
+            ttk.Button(self.port_box, text=i18n.tr("connect.refresh"), command=self.refresh_ports).pack(side="left")
             self.tcp_box = ttk.Frame(link_io)
-            ttk.Label(self.tcp_box, text="TCP 端点:").pack(side="left", padx=(8, 2))
+            ttk.Label(self.tcp_box, text=i18n.tr("connect.tcp_endpoint")).pack(side="left", padx=(8, 2))
             self.ent_tcp = ttk.Entry(self.tcp_box, width=22)
             self.ent_tcp.insert(0, "127.0.0.1:2000")
             self.ent_tcp.pack(side="left", padx=4)
 
             row2 = ttk.Frame(f)
             row2.pack(fill="x", pady=4)
-            ttk.Label(row2, text="波特率:").pack(side="left")
+            ttk.Label(row2, text=i18n.tr("connect.baud")).pack(side="left")
             self.cmb_baud = ttk.Combobox(row2, width=10, values=("4800", "9600", "19200", "38400", "57600", "115200"),
                                          state="readonly")
             initial_baud = self._cfg("serial", "baud_default")
             self.cmb_baud.set(str(initial_baud) if initial_baud in (4800, 9600, 19200, 38400, 57600, 115200) else "")
             self.cmb_baud.pack(side="left", padx=4)
-            ttk.Label(row2, text="停止位:").pack(side="left", padx=(10, 2))
+            ttk.Label(row2, text=i18n.tr("connect.stopbits")).pack(side="left", padx=(10, 2))
             self.cmb_stopbits = ttk.Combobox(row2, width=4, values=("1", "2"), state="readonly")
             initial_stopbits = self._cfg("serial", "stop_bits")
             self.cmb_stopbits.set(str(initial_stopbits) if initial_stopbits in (1, 2) else "")
             self.cmb_stopbits.pack(side="left", padx=4)
-            ttk.Label(row2, text="流控:").pack(side="left", padx=(10, 2))
+            ttk.Label(row2, text=i18n.tr("connect.flow")).pack(side="left", padx=(10, 2))
             self.cmb_flow = ttk.Combobox(row2, width=8, state="readonly",
                                          values=("none", "rtscts", "xonxoff", "dsrdtr"))
             flow_default = self._cfg("serial", "flow_control_mode", "none")
             self.cmb_flow.set(str(flow_default))
             self.cmb_flow.pack(side="left", padx=4)
-            self.btn_open = ttk.Button(row2, text="打开", command=self.toggle_open)
+            self.btn_open = ttk.Button(row2, text=i18n.tr("connect.open"), command=self.toggle_open)
             self.btn_open.pack(side="left", padx=10)
 
             ttk.Label(f, foreground="#555", justify="left", text=(
-                "选择机型后连接电台；TCP 填 host:port。命令能力由机型配置决定。"
+                i18n.tr("connect.hint")
             )).pack(anchor="w", pady=8)
             self._on_link_mode()
             self.refresh_ports()
@@ -604,21 +704,21 @@ def launch_gui(verbose: bool = False):
         def toggle_open(self):
             if self.link.is_open:
                 restored_ai = self.link.close()
-                self.btn_open.configure(text="打开")
-                self.status("已关闭")
+                self.btn_open.configure(text=i18n.tr("connect.open"))
+                self.status(i18n.tr("app.status.closed"))
                 self._reset_read_state()
-                self.log("连接已关闭" + ("；已发送 AI1; 恢复 AI 自动信息" if restored_ai else ""))
+                self.log(i18n.tr("connect.closed_log") + (i18n.tr("connect.closed_ai") if restored_ai else ""))
             else:
                 tcp = self.cmb_link.get() == "TCP"
                 target = self.ent_tcp.get().strip() if tcp else self.cmb_port.get().strip()
                 if not target:
-                    messagebox.showwarning(APP_TITLE, "请填写 TCP 端点" if tcp else "请选择端口")
+                    messagebox.showwarning(APP_TITLE, i18n.tr("connect.need_tcp" if tcp else "connect.need_port"))
                     return
                 try:
                     if not self.cmb_baud.get().strip():
-                        raise ValueError("当前机型未设置默认波特率，请先选择与电台 CAT RATE 一致的值")
+                        raise ValueError(i18n.tr("connect.no_baud"))
                     if not self.cmb_stopbits.get().strip():
-                        raise ValueError("当前机型未设置停止位，请按电台资料选择 1 或 2")
+                        raise ValueError(i18n.tr("connect.no_stopbits"))
                     stopbits = int(self.cmb_stopbits.get())
                     serial_cfg = self._profile_cfg().get("serial", {})
                     data_bits = serial_cfg.get("data_bits")
@@ -628,29 +728,29 @@ def launch_gui(verbose: bool = False):
                         target, int(self.cmb_baud.get()), stopbits=stopbits,
                         bytesize=int(data_bits), parity=str(parity),
                         flow_control_mode=str(flow_mode), tcp=tcp)
-                    self.btn_open.configure(text="关闭")
+                    self.btn_open.configure(text=i18n.tr("connect.close"))
                     desc = self.link.describe()
-                    self.status(f"已打开 {desc}")
-                    self.log(f"连接已打开: {desc}")
+                    self.status(i18n.tr("app.status.opened").format(target=desc))
+                    self.log(i18n.tr("connect.opened_log").format(target=desc))
                     self._refresh_model_banner()
                     self.bg(self._probe_connected_rig)
                 except Exception as e:
-                    messagebox.showerror(APP_TITLE, f"打开失败: {e}")
+                    messagebox.showerror(APP_TITLE, i18n.tr("connect.open_failed").format(error=e))
 
         def _probe_connected_rig(self, cat):
             profile = self._profile_cfg()
             try:
                 cat.prepare_serial_session()
             except Exception as exc:
-                self.log(f"AI 检查未成功（不影响连接）: {exc}")
+                self.log(i18n.tr("connect.ai_check").format(error=exc))
             try:
                 rid = cat.id_read()
                 id_text = rid.decode("latin-1", "replace").strip() or hexs_ascii(rid)
             except Exception as exc:
-                return self._abort_connect(f"ID 查询失败: {exc}")
+                return self._abort_connect(i18n.tr("connect.id_failed").format(error=exc))
             matched = self._match_profile(id_text)
             if not matched:
-                return self._abort_connect(f"设备 ID {id_text or '无回复'} 不在任何配置中")
+                return self._abort_connect(i18n.tr("connect.id_not_found").format(device=id_text or i18n.tr("connect.id_no_reply")))
             self.ui(lambda value=id_text: self._set_detected_identity(device_id=value))
             if matched.get("id") != self.current_profile_id:
                 cat.set_profile(matched)
@@ -659,7 +759,7 @@ def launch_gui(verbose: bool = False):
             try:
                 version_text = cat.ve().decode("latin-1", "replace").strip()
             except Exception:
-                version_text = "未知"
+                version_text = i18n.tr("app.unknown")
             self.ui(lambda value=version_text: self._set_detected_identity(version=value))
             try:
                 state = self._read_status(cat, profile)
@@ -674,9 +774,9 @@ def launch_gui(verbose: bool = False):
                     self.link.close()
                 except Exception:
                     pass
-                self.btn_open.configure(text="打开")
+                self.btn_open.configure(text=i18n.tr("connect.open"))
                 self._reset_read_state()
-                messagebox.showerror(APP_TITLE, message + "，已断开。")
+                messagebox.showerror(APP_TITLE, message + i18n.tr("connect.disconnected_suffix"))
             self.ui(do)
 
         def _match_profile(self, id_text):
@@ -689,7 +789,7 @@ def launch_gui(verbose: bool = False):
 
         def _apply_detected_profile(self, p):
             self._activate_profile(p)
-            self.log(f"已自动切换机型: {p.get('name', p.get('id'))}")
+            self.log(i18n.tr("connect.auto_profile").format(model=p.get("name", p.get("id"))))
 
         def _set_detected_identity(self, device_id=None, version=None):
             if device_id is not None:
@@ -700,16 +800,16 @@ def launch_gui(verbose: bool = False):
 
         def _reset_read_state(self):
             self.cfg_pair = None
-            self.detected_device_id = "未查询"
-            self.detected_version = "未查询"
-            for name, text in (("var_cfg_raw", "尚未读取设备设置"),
-                               ("var_cfg_ts", "频段组合：--"),
-                               ("var_cfg_pwr", "功率等级：--"),
-                               ("var_cfg_exp", "扩展频段：--"),
-                               ("var_cfg_byte", "FRAM[7] 写入字节：--"),
-                               ("var_range", "频段范围预览：--"),
-                               ("var_region_info", "地区：未读取"),
-                               ("var_class_info", "功率等级：未读取")):
+            self.detected_device_id = ""
+            self.detected_version = ""
+            for name, text in (("var_cfg_raw", i18n.tr('common.device_settings_not_read_yet')),
+                               ("var_cfg_ts", i18n.tr('common.band_combination')),
+                               ("var_cfg_pwr", i18n.tr('common.power_level')),
+                               ("var_cfg_exp", i18n.tr('common.extended_bands')),
+                               ("var_cfg_byte", i18n.tr('common.fram_7_write_bytes')),
+                               ("var_range", i18n.tr('common.band_range_preview')),
+                               ("var_region_info", i18n.tr('common.region_not_read')),
+                               ("var_class_info", i18n.tr('common.power_level_not_read'))):
                 if hasattr(self, name):
                     getattr(self, name).set(text)
             if hasattr(self, "cmb_pwr"):
@@ -726,7 +826,7 @@ def launch_gui(verbose: bool = False):
 
         # ---------------- Tab: 杂项 ----------------
         def _tab_quick(self):
-            f = self._scroll_tab("杂项")
+            f = self._scroll_tab(i18n.tr("tab.misc"), "tab.misc")
 
             def group(title):
                 box = ttk.LabelFrame(f, text=title)
@@ -738,92 +838,94 @@ def launch_gui(verbose: bool = False):
             btn, lbl, entry = self._btn, self._lbl, self._entry
 
             # --- 设备标识 / 维护数据 ---
-            row = group("设备标识 / 维护数据 (VE / ID / FD)")
-            btn(row, "读取设备版本", self.do_ve)
-            btn(row, "读取设备识别信息", self.do_id_read, 18)
-            lbl(row, "维护数据通道:")
+            row = group(i18n.tr('misc.device_identity_maintenance_data_ve_id_fd'))
+            btn(row, i18n.tr('misc.read_device_version'), self.do_ve)
+            btn(row, i18n.tr('misc.read_device_identity'), self.do_id_read, 18)
+            lbl(row, i18n.tr('misc.maintenance_data_channel'))
             self.cmb_fd = ttk.Combobox(row, width=4, values=("0", "1", "2"), state="readonly")
             self.cmb_fd.set("0")
             self.cmb_fd.pack(side="left", padx=4)
-            self.btn_fd_read = btn(row, "读取维护数据", self.do_fd_read, 16)
+            self.btn_fd_read = btn(row, i18n.tr('misc.read_maintenance_data'), self.do_fd_read, 16)
 
-            row = group("维护数据写入 (FD)")
-            lbl(row, "FD 写值(8 hex):")
+            row = group(i18n.tr('misc.maintenance_data_write_fd'))
+            lbl(row, i18n.tr('misc.fd_write_value_8_hex'))
             self.ent_fd = entry(row, 12)
-            self.btn_fd_write = btn(row, "写入维护数据（高级）", self.do_fd_write, 20)
+            self.btn_fd_write = btn(row, i18n.tr('misc.write_maintenance_data_advanced'), self.do_fd_write, 20)
 
             # --- CW 消息存储（KM：5 个独立槽，每槽 ≤50 字符） ---
-            cw_box = ttk.LabelFrame(f, text="CW 消息存储 (KM · 多槽)")
+            cw_box = ttk.LabelFrame(f, text=i18n.tr('misc.cw_message_storage_km_multi_slot'))
             cw_box.pack(fill="x", pady=3)
             cw_grid = ttk.Frame(cw_box)
             cw_grid.pack(fill="x", padx=6, pady=4)
             self.km_entries = []
+            self.km_slot_labels = []
             for slot in range(1, 6):
-                ttk.Label(cw_grid, text=f"槽 {slot}", width=6).grid(
-                    row=slot - 1, column=0, sticky="w", pady=1)
+                slot_label = ttk.Label(cw_grid, text=i18n.tr('misc.slot_0').format(slot), width=6)
+                slot_label.grid(row=slot - 1, column=0, sticky="w", pady=1)
+                self.km_slot_labels.append(slot_label)
                 e = ttk.Entry(cw_grid, width=64)
                 e.grid(row=slot - 1, column=1, sticky="we", padx=(2, 6), pady=1)
                 self.km_entries.append(e)
             cw_grid.columnconfigure(1, weight=1)
             cw_btns = ttk.Frame(cw_box)
             cw_btns.pack(fill="x", padx=6, pady=(0, 4))
-            self.btn_km_read = self._btn(cw_btns, "读取全部槽", self.do_km_read_all, width=14)
-            ttk.Label(cw_btns, text="槽位:").pack(side="left", padx=(8, 2))
+            self.btn_km_read = self._btn(cw_btns, i18n.tr('misc.read_all_slots'), self.do_km_read_all, width=14)
+            ttk.Label(cw_btns, text=i18n.tr('misc.slot')).pack(side="left", padx=(8, 2))
             self.cmb_km_slot = ttk.Combobox(cw_btns, width=4, state="readonly",
                                             values=tuple(str(i) for i in range(1, 6)))
             self.cmb_km_slot.set("1")
             self.cmb_km_slot.pack(side="left")
-            self.btn_km_write_selected = self._btn(cw_btns, "写入选中槽", self.do_km_write_selected, width=14)
-            self.btn_km_clear = self._btn(cw_btns, "清空选中槽", self.do_km_clear, width=14)
-            self.btn_km_write_changed = self._btn(cw_btns, "写入修改的槽", self.do_km_write_changed, width=16)
-            self.var_km_status = tk.StringVar(value="未读取（空文本写入会清空该槽）")
+            self.btn_km_write_selected = self._btn(cw_btns, i18n.tr('misc.write_selected_slot'), self.do_km_write_selected, width=14)
+            self.btn_km_clear = self._btn(cw_btns, i18n.tr('misc.clear_selected_slot'), self.do_km_clear, width=14)
+            self.btn_km_write_changed = self._btn(cw_btns, i18n.tr('misc.write_modified_slots'), self.do_km_write_changed, width=16)
+            self.var_km_status = tk.StringVar(value=i18n.tr('misc.not_read_writing_empty_text_clears_the_slot'))
             ttk.Label(cw_btns, textvariable=self.var_km_status, style="Subtle.TLabel").pack(side="left", padx=8)
 
             # --- CW 单条文本缓冲（KT，部分机型支持） ---
-            row = group("CW 单条文本缓冲 (KT)")
-            self.btn_kt_read = btn(row, "读取缓冲余量", self.do_kt_read, 16)
-            lbl(row, "文本:")
+            row = group(i18n.tr('misc.cw_single_text_buffer_kt'))
+            self.btn_kt_read = btn(row, i18n.tr('misc.read_remaining_buffer'), self.do_kt_read, 16)
+            lbl(row, i18n.tr('misc.text'))
             self.ent_kt = entry(row, 34)
-            self.btn_kt_write = btn(row, "写入单条文本", self.do_kt_write, 16)
-            self.btn_kt_clear = btn(row, "清空单条文本", self.do_kt_clear, 16)
+            self.btn_kt_write = btn(row, i18n.tr('misc.write_single_text'), self.do_kt_write, 16)
+            self.btn_kt_clear = btn(row, i18n.tr('misc.clear_single_text'), self.do_kt_clear, 16)
 
             # --- 频率偏移微调 / 维护触发 ---
-            row = group("频率偏移微调 / 维护触发 (EO / EK)")
-            lbl(row, "EO 参数:")
+            row = group(i18n.tr('misc.frequency_offset_trim_maintenance_trigger_eo_ek'))
+            lbl(row, i18n.tr('misc.eo_parameter'))
             self.ent_eo = entry(row, 10, "0+0000")
-            self.btn_eo = btn(row, "高级频率偏移微调", self.do_eo, 22)
-            lbl(row, "仅在明确了解偏移参数时使用", foreground="#555")
-            self.btn_ek = btn(row, "EK 触发", self.do_ek, 12)
+            self.btn_eo = btn(row, i18n.tr('misc.advanced_frequency_offset_trim'), self.do_eo, 22)
+            lbl(row, i18n.tr('misc.use_only_when_you_clearly_understand_the_offset_'), foreground="#555")
+            self.btn_ek = btn(row, i18n.tr('misc.ek_trigger'), self.do_ek, 12)
 
             # --- JP / 诊断转储 ---
-            row = group("JP / 诊断转储 (E0 / E8)")
-            self.btn_jp_read_quick = btn(row, "JP 读 (当前前缀)", self.do_jp_read, 22)
-            lbl(row, "JP 数值 (16 位 hex):")
+            row = group(i18n.tr('misc.jp_diagnostic_dump_e0_e8'))
+            self.btn_jp_read_quick = btn(row, i18n.tr('misc.jp_read_current_prefix'), self.do_jp_read, 22)
+            lbl(row, i18n.tr('misc.jp_value_16_bit_hex'))
             self.ent_jp_value = entry(row, 8)
-            lbl(row, "补码:")
+            lbl(row, i18n.tr('misc.complement'))
             self.var_jp_complement = tk.StringVar(value="----")
             ttk.Label(row, textvariable=self.var_jp_complement,
                       foreground="#555").pack(side="left", padx=(0, 6))
             self.ent_jp_value.bind("<KeyRelease>", self._update_jp_complement)
-            self.btn_jp_write = btn(row, "JP 写入", self.do_jp_write, 12)
+            self.btn_jp_write = btn(row, i18n.tr('misc.jp_write'), self.do_jp_write, 12)
             e0_len = self._cfg("dumps", "e0_length")
             e8_len = self._cfg("dumps", "e8_length")
-            self.btn_e0 = btn(row, f"E0 读取 ({e0_len or '未配置'})", self.do_e0, 18)
-            self.btn_e8 = btn(row, f"E8 读取 ({e8_len or '未配置'})", self.do_e8, 18)
+            self.btn_e0 = btn(row, i18n.tr('misc.e0_read_0').format(e0_len or i18n.tr('misc.not_configured')), self.do_e0, 18)
+            self.btn_e8 = btn(row, i18n.tr('misc.e8_read_0').format(e8_len or i18n.tr('misc.not_configured')), self.do_e8, 18)
 
             # --- SP 维护帧（只读类） ---
-            row = group("SP 维护帧·只读 (SPARD / SPM)")
+            row = group(i18n.tr('misc.sp_maintenance_frames_read_only_spard_spm'))
             table_len = self._cfg("settings_table", "length")
-            self.btn_spard = btn(row, f"SPARD 读取 ({table_len or '未配置'}B)", self.do_spard, 22)
+            self.btn_spard = btn(row, i18n.tr('misc.spard_read_0_b').format(table_len or i18n.tr('misc.not_configured')), self.do_spard, 22)
             self.btn_spm_tr = btn(row, "SPM TR", lambda: self.do_spm("TR"), 10)
             self.btn_spm_t2 = btn(row, "SPM T2", lambda: self.do_spm("T2"), 10)
 
             # --- SPSDR ---
-            row = group("SPSDR 读取")
+            row = group(i18n.tr('misc.spsdr_read'))
             lbl(row, "SPSDR b0/b1:")
             self.ent_spsdr0 = entry(row, 5, "00")
             self.ent_spsdr1 = entry(row, 5, "00")
-            self.btn_spsdr = btn(row, "SPSDR 读", self.do_spsdr, 12)
+            self.btn_spsdr = btn(row, i18n.tr('misc.spsdr_read_2'), self.do_spsdr, 12)
 
         # --- 杂项实现 ---
         def _q_show_quick(self, title, text):
@@ -833,7 +935,7 @@ def launch_gui(verbose: bool = False):
             def job(cat):
                 r = cat.ve()
                 self.log(f"VE: {hexs_ascii(r)}")
-                self.log(f"VE 文本: {r.decode('latin-1')}")
+                self.log(i18n.tr('common.ve_text_0').format(r.decode('latin-1')))
                 self._q_show_quick("VE", f"{hexs_ascii(r)}\n{r.decode('latin-1')}")
             self.bg(job)
 
@@ -841,18 +943,18 @@ def launch_gui(verbose: bool = False):
             x = int(self.cmb_fd.get())
             def job(cat):
                 r = cat.fd_read(x)
-                self._q_show_quick(f"FD 读 通道{x}", hexs_ascii(r))
+                self._q_show_quick(i18n.tr('common.fd_read_channel_0').format(x), hexs_ascii(r))
             self.bg(job)
 
         def do_fd_write(self):
             h = self.ent_fd.get().strip().upper()
             if not self._require_device_identity():
                 return
-            if not messagebox.askyesno(APP_TITLE, f"确认写入 FD 维护数据 {h}？会修改表头/校准字段。"):
+            if not messagebox.askyesno(APP_TITLE, i18n.tr('common.write_fd_maintenance_data_0_this_modifies_header').format(h)):
                 return
             def job(cat):
                 r = cat.fd_write(h)
-                self._q_show_quick("FD 写", f"({h}) 回包: {hexs_ascii(r) if r else '无'}")
+                self._q_show_quick(i18n.tr('common.fd_write'), i18n.tr('common.0_response_1').format(h, hexs_ascii(r) if r else i18n.tr('common.none')))
             self.bg(job)
 
         def _km_slots(self):
@@ -883,10 +985,10 @@ def launch_gui(verbose: bool = False):
                     for slot, text in result.items():
                         self._km_set_row(slot, text)
                     self.km_loaded = dict(result)
-                    self.var_km_status.set(f"已读取 {len(result)} 个槽")
+                    self.var_km_status.set(i18n.tr('common.read_0_slots').format(len(result)))
                 self.ui(show)
-                self._q_show_quick("KM 读取", "\n".join(
-                    (f"{s}: {t!r}" if t else f"{s}: (空)")
+                self._q_show_quick(i18n.tr('common.km_read'), "\n".join(
+                    (f"{s}: {t!r}" if t else i18n.tr('common.0_empty').format(s))
                     for s, t in result.items()))
             self.bg(job)
 
@@ -898,10 +1000,10 @@ def launch_gui(verbose: bool = False):
                 return
             def job(cat):
                 r = cat.km_write(slot, text)
-                self.log(f"KM{slot} 写入 {text!r}: {hexs_ascii(r) if r else '无回包'}")
+                self.log(i18n.tr('common.km_0_write_1_2').format(slot, repr(text), hexs_ascii(r) if r else i18n.tr('common.no_response')))
                 def show():
                     self.km_loaded[slot] = text.upper().rstrip(" ")
-                    self.var_km_status.set(f"槽 {slot} 已写入 {len(text)} 字符")
+                    self.var_km_status.set(i18n.tr('common.slot_0_wrote_1_characters').format(slot, len(text)))
                 self.ui(show)
             self.bg(job)
 
@@ -912,36 +1014,36 @@ def launch_gui(verbose: bool = False):
                 if text.upper().rstrip(" ") != self.km_loaded.get(slot, ""):
                     changed.append((slot, text))
             if not changed:
-                self.var_km_status.set("没有修改的槽")
+                self.var_km_status.set(i18n.tr('common.no_modified_slots'))
                 return
             if not messagebox.askyesno(
                     APP_TITLE,
-                    "将写入以下 CW 槽：\n" +
-                    "\n".join(f"槽 {s}: {t!r}" for s, t in changed) +
-                    "\n\n空文本会清空该槽。继续？"):
+                    i18n.tr('common.the_following_cw_slots_will_be_written') +
+                    "\n".join(i18n.tr('common.slot_0_1').format(s, repr(t)) for s, t in changed) +
+                    i18n.tr('common.empty_text_clears_the_slot_continue')):
                 return
             def job(cat):
                 for slot, text in changed:
                     r = cat.km_write(slot, text or "}")
-                    self.log(f"KM{slot} 写入 {text!r}: {hexs_ascii(r) if r else '无回包'}")
+                    self.log(i18n.tr('common.km_0_write_1_2').format(slot, repr(text), hexs_ascii(r) if r else i18n.tr('common.no_response')))
                 def show():
                     for slot, text in changed:
                         self.km_loaded[slot] = text.upper().rstrip(" ")
-                    self.var_km_status.set(f"已写入 {len(changed)} 个槽")
+                    self.var_km_status.set(i18n.tr('common.wrote_0_slots').format(len(changed)))
                 self.ui(show)
             self.bg(job)
 
         def do_km_clear(self):
             slot = self._km_selected()
-            if not messagebox.askyesno(APP_TITLE, f"清空 CW 槽 {slot}？"):
+            if not messagebox.askyesno(APP_TITLE, i18n.tr('common.clear_cw_slot_0').format(slot)):
                 return
             def job(cat):
                 r = cat.km_write(slot, "}")
-                self.log(f"KM{slot} 清空: {hexs_ascii(r) if r else '无回包'}")
+                self.log(i18n.tr('common.km_0_clear_1').format(slot, hexs_ascii(r) if r else i18n.tr('common.no_response')))
                 def show():
                     self._km_set_row(slot, "")
                     self.km_loaded[slot] = ""
-                    self.var_km_status.set(f"槽 {slot} 已清空")
+                    self.var_km_status.set(i18n.tr('common.slot_0_cleared').format(slot))
                 self.ui(show)
             self.bg(job)
 
@@ -954,38 +1056,38 @@ def launch_gui(verbose: bool = False):
                     remaining = None
                 text = hexs_ascii(r)
                 if remaining is not None:
-                    text += f"\n剩余 {remaining} 字符"
-                self._q_show_quick("KT 读余量", text)
+                    text += i18n.tr('common.remaining_0_characters').format(remaining)
+                self._q_show_quick(i18n.tr('common.kt_read_remaining'), text)
             self.bg(job)
 
         def do_kt_write(self):
             t = self.ent_kt.get()
             def job(cat):
                 r = cat.kt_write(t)
-                self._q_show_quick("KT 写", f"({t!r}) 回包: {hexs_ascii(r) if r else '无'}")
+                self._q_show_quick(i18n.tr('common.kt_write'), i18n.tr('common.0_response_1').format(repr(t), hexs_ascii(r) if r else i18n.tr('common.none')))
             self.bg(job)
 
         def do_kt_clear(self):
             def job(cat):
                 r = cat.kt_clear()
-                self._q_show_quick("KT 清空", f"回包: {hexs_ascii(r) if r else '无'}")
+                self._q_show_quick(i18n.tr('common.kt_clear'), i18n.tr('common.response_0').format(hexs_ascii(r) if r else i18n.tr('common.none')))
             self.bg(job)
 
         def do_ek(self):
             def job(cat):
                 r = cat.ek()
-                self._q_show_quick("EK", f"回包: {hexs_ascii(r) if r else '无'}")
+                self._q_show_quick("EK", i18n.tr('common.response_0').format(hexs_ascii(r) if r else i18n.tr('common.none')))
             self.bg(job)
 
         def do_eo(self):
             s = self.ent_eo.get().strip()
             if len(s) != 6 or s[0] not in "012" or s[1] not in "+-" \
                or s[2] not in "012" or not s[3:].isdigit():
-                messagebox.showwarning(APP_TITLE, "EO 参数形如 0+0123")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.eo_parameters_look_like_0_0123'))
                 return
             def job(cat):
                 r = cat.eo(int(s[0]), s[1], int(s[2]), int(s[3:]))
-                self._q_show_quick("EO", f"({s}) 回包: {hexs_ascii(r) if r else '无'}")
+                self._q_show_quick("EO", i18n.tr('common.0_response_1').format(s, hexs_ascii(r) if r else i18n.tr('common.none')))
             self.bg(job)
 
         def _update_jp_complement(self, _event=None):
@@ -993,7 +1095,7 @@ def launch_gui(verbose: bool = False):
                 v = int(self.ent_jp_value.get().strip(), 16)
                 if not 0 <= v <= 0xFFFF:
                     raise ValueError
-                self.var_jp_complement.set(f"补码 {v ^ 0xFFFF:04X}")
+                self.var_jp_complement.set(i18n.tr('common.complement_0').format(format(v ^ 0xFFFF, '04X')))
             except ValueError:
                 self.var_jp_complement.set("----")
 
@@ -1012,19 +1114,19 @@ def launch_gui(verbose: bool = False):
                 if code is not None:
                     meta = (self._region_cfg().get("codes", {}) or {}).get(f"0x{code:04X}", {})
                     self._show_region_state(code, meta)
-            self.log(f"JP 回读: 0x{v_hex or '?'}  互补 {w_hex or '?'}")
+            self.log(i18n.tr('common.jp_read_back_0x_0_complement_1').format(v_hex or '?', w_hex or '?'))
 
         def do_jp_read(self):
             def job(cat):
                 r = cat.jp_read()
                 info = cat.parse_jp(r)
-                self._q_show_quick("JP 读", hexs_ascii(r))
+                self._q_show_quick(i18n.tr('common.jp_read'), hexs_ascii(r))
                 self.ui(lambda: self._show_jp_state(info))
             self.bg(job)
 
         def do_jp_write(self):
             if not self._cap("jp_write"):
-                messagebox.showwarning(APP_TITLE, "当前机型配置未启用 JP 写入")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.jp_write_is_not_enabled_in_this_model_profile'))
                 return
             try:
                 raw = self.ent_jp_value.get().strip()
@@ -1035,36 +1137,36 @@ def launch_gui(verbose: bool = False):
                     raise ValueError
                 h = f"{v:04X}{v ^ 0xFFFF:04X}"
             except ValueError:
-                messagebox.showwarning(APP_TITLE, "JP 数值必须是 1–4 位十六进制（0–FFFF）")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.jp_value_must_be_1_4_hexadecimal_digits_0_ffff'))
                 return
             if not self._require_device_identity():
                 return
             model = self._cfg("power", "model")
-            warning = ("地区码写入会重建区域设置并可能重启。" if model == "region"
-                       else "JP 写入开机参数区，写后需重启。")
+            warning = (i18n.tr('common.writing_the_region_code_rebuilds_region_settings') if model == "region"
+                       else i18n.tr('common.jp_writes_the_startup_parameter_area_reboot_afte'))
             if not messagebox.askyesno(
                     APP_TITLE,
-                    f"写入 JP 0x{v:04X}（补码 0x{v ^ 0xFFFF:04X}）？{warning}"):
+                    i18n.tr('common.write_jp_0x_0_complement_0x_1_2').format(format(v, '04X'), format(v ^ 0xFFFF, '04X'), warning)):
                 return
             def job(cat):
                 r = cat.jp_write(h)
-                self.log(f"JP 写入 {h}: 回包 {hexs_ascii(r) if r else '无'}")
+                self.log(i18n.tr('common.jp_write_0_response_1').format(h, hexs_ascii(r) if r else i18n.tr('common.none')))
                 try:
                     back = cat.jp_read()
                 except Exception as exc:
-                    self._out(f"已写入 0x{v:04X}，回读失败（设备可能正在重启）: {exc}")
+                    self._out(i18n.tr('common.wrote_0x_0_read_back_failed_the_device_may_be_re').format(format(v, '04X'), exc))
                     return
                 info = cat.parse_jp(back)
                 actual = str(info.get("v_hex", "")).upper()
                 def show():
-                    self._q_show_quick("JP 写入", f"写入 0x{v:04X}  回读 0x{actual or '?'}")
+                    self._q_show_quick(i18n.tr('misc.jp_write'), i18n.tr('common.wrote_0x_0_read_back_0x_1').format(format(v, '04X'), actual or '?'))
                     self._show_jp_state(info)
                     if not actual:
-                        self._out("JP 回读无有效数据")
+                        self._out(i18n.tr('common.jp_read_back_returned_no_valid_data'))
                         return
                     try:
                         if int(actual, 16) != v:
-                            self._out(f"回读值 0x{actual} 与写入 0x{v:04X} 不同（可能被固件归一化）")
+                            self._out(i18n.tr('common.read_back_value_0x_0_differs_from_written_0x_1_m').format(actual, format(v, '04X')))
                     except ValueError:
                         pass
                 self.ui(show)
@@ -1073,20 +1175,20 @@ def launch_gui(verbose: bool = False):
         def do_e0(self):
             def job(cat):
                 r = cat.e0()
-                self._q_show_quick("E0", f"{len(r)} 字节:\n{hexs_ascii(r)}")
+                self._q_show_quick("E0", i18n.tr('common.0_bytes_1').format(len(r), hexs_ascii(r)))
             self.bg(job)
 
         def do_e8(self):
             def job(cat):
-                self.status("正在读取 E8 转储…")
+                self.status(i18n.tr('common.reading_e8_dump'))
                 r = cat.e8()
-                self._q_show_quick("E8", f"{len(r)} 字节(前 256):\n{hexs_ascii(r[:256])}")
+                self._q_show_quick("E8", i18n.tr('common.0_bytes_first_256_1').format(len(r), hexs_ascii(r[:256])))
             self.bg(job)
 
         def do_spard(self):
             def job(cat):
                 r = cat.spa_rd()
-                self._q_show_quick("SPARD", f"{len(r)} 字节(前 256):\n{hexs_ascii(r[:256])}")
+                self._q_show_quick("SPARD", i18n.tr('common.0_bytes_first_256_1').format(len(r), hexs_ascii(r[:256])))
             self.bg(job)
 
         def do_spm(self, which):
@@ -1102,7 +1204,7 @@ def launch_gui(verbose: bool = False):
                 if not (0 <= b0 <= 0xFF and 0 <= b1 <= 0xFF):
                     raise ValueError
             except Exception:
-                messagebox.showwarning(APP_TITLE, "SPSDR 的 b0/b1 必须是 0x00–0xFF"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.spsdr_b0_b1_must_be_0x00_0xff')); return
             def job(cat):
                 r = cat.spsdr(b0, b1)
                 self._q_show_quick("SPSDR", f"b0={b0:02X} b1={b1:02X}\n{hexs_ascii(r)}")
@@ -1110,33 +1212,33 @@ def launch_gui(verbose: bool = False):
 
         # ---------------- Tab: 功率 / 频段 ----------------
         def _tab_power(self):
-            f = self._scroll_tab("功率 / 频段")
+            f = self._scroll_tab(i18n.tr("tab.power"), "tab.power")
 
             # --- 地区 / 频段（区域码机型） ---
-            self.region_box = ttk.LabelFrame(f, text="地区 / 频段")
+            self.region_box = ttk.LabelFrame(f, text=i18n.tr('power.region_bands'))
             self.region_box.pack(fill="x", pady=4)
             rr = ttk.Frame(self.region_box); rr.pack(fill="x", padx=6, pady=4)
-            self.btn_region_read = self._btn(rr, "读取地区/频段", self.do_region_read)
-            ttk.Label(rr, text="地区：").pack(side="left", padx=(8, 2))
+            self.btn_region_read = self._btn(rr, i18n.tr('power.read_region_bands'), self.do_region_read)
+            ttk.Label(rr, text=i18n.tr('power.region')).pack(side="left", padx=(8, 2))
             self.cmb_region = ttk.Combobox(rr, width=34, state="readonly")
             self.cmb_region.pack(side="left", padx=4)
-            self.btn_region_write = self._btn(rr, "写入地区（会重启）", self.do_region_write)
-            self.var_region_info = tk.StringVar(value="地区：未读取")
+            self.btn_region_write = self._btn(rr, i18n.tr('power.write_region_reboots'), self.do_region_write)
+            self.var_region_info = tk.StringVar(value=i18n.tr('common.region_not_read'))
             ttk.Label(self.region_box, textvariable=self.var_region_info, foreground="#555",
                       justify="left", wraplength=980).pack(anchor="w", padx=8, pady=(0, 4))
             self.region_tree_box, self.region_tree = self._tree(
                 self.region_box, ("code", "name", "power", "bands"),
-                (("code", "区域码", 90), ("name", "名称", 120),
-                 ("power", "功率上限 W", 330), ("bands", "发射频段 MHz", 620)), 8)
+                (("code", i18n.tr('power.region_code'), 90), ("name", i18n.tr('power.name'), 120),
+                 ("power", i18n.tr('power.power_limit_w'), 330), ("bands", i18n.tr('power.tx_bands_mhz'), 620)), 8)
             self.region_tree_box.pack(fill="x", padx=6, pady=(0, 4))
             self._fill_region_table()
             self.region_tree.bind("<<TreeviewSelect>>", self._region_table_pick)
             self.region_tree.bind("<Double-1>", lambda _e: self.do_region_write())
             ttk.Label(self.region_box,
-                      text="选择表格行会填入地区码；按“写入地区”后，功率上限和发射频段随地区码改变。",
+                      text=i18n.tr('power.selecting_a_table_row_fills_in_the_region_code_a'),
                       foreground="#777", wraplength=980, justify="left").pack(
                           anchor="w", padx=8, pady=(0, 4))
-            self.var_region_fifty = tk.StringVar(value="50 W 区域：未读取")
+            self.var_region_fifty = tk.StringVar(value=i18n.tr('power.50_w_regions_not_read'))
             ttk.Label(self.region_box, textvariable=self.var_region_fifty,
                       foreground="#555", wraplength=980, justify="left").pack(
                           anchor="w", padx=8, pady=(0, 4))
@@ -1147,14 +1249,14 @@ def launch_gui(verbose: bool = False):
             # --- 功率等级（profile.power.class_flags；未配置则不显示） ---
             self.class_holder = ttk.Frame(f)
             self.class_holder.pack(fill="x")
-            self.class_box = ttk.LabelFrame(self.class_holder, text="功率等级")
+            self.class_box = ttk.LabelFrame(self.class_holder, text=i18n.tr('power.power_level'))
             crow = ttk.Frame(self.class_box); crow.pack(fill="x", padx=6, pady=4)
-            self.btn_class_read = self._btn(crow, "读取标志", self.do_class_read)
-            ttk.Label(crow, text="等级：").pack(side="left", padx=(8, 2))
+            self.btn_class_read = self._btn(crow, i18n.tr('power.read_flags'), self.do_class_read)
+            ttk.Label(crow, text=i18n.tr('power.level')).pack(side="left", padx=(8, 2))
             self.cmb_class = ttk.Combobox(crow, width=18, state="readonly")
             self.cmb_class.pack(side="left", padx=4)
-            self.btn_class_write = self._btn(crow, "写入等级", self.do_class_write)
-            self.var_class_info = tk.StringVar(value="功率等级：未读取")
+            self.btn_class_write = self._btn(crow, i18n.tr('power.write_level'), self.do_class_write)
+            self.var_class_info = tk.StringVar(value=i18n.tr('common.power_level_not_read'))
             ttk.Label(self.class_box, textvariable=self.var_class_info, foreground="#555",
                       wraplength=980, justify="left").pack(anchor="w", padx=8, pady=(0, 2))
             self.var_class_note = tk.StringVar(value="")
@@ -1162,21 +1264,21 @@ def launch_gui(verbose: bool = False):
                       wraplength=980, justify="left").pack(anchor="w", padx=8, pady=(0, 4))
 
             # --- 配置字节（位域机型） ---
-            box = ttk.LabelFrame(f, text="功率与频率设置")
+            box = ttk.LabelFrame(f, text=i18n.tr('power.power_and_frequency_settings'))
             self.power_cfg_box = box
             box.pack(fill="x", pady=4)
             row = ttk.Frame(box); row.pack(fill="x", padx=6, pady=4)
-            self.btn_cfg_read = self._btn(row, "读取配置", self.do_cfg_read)
-            self.var_cfg_raw = tk.StringVar(value="尚未读取设备设置")
+            self.btn_cfg_read = self._btn(row, i18n.tr('power.read_config'), self.do_cfg_read)
+            self.var_cfg_raw = tk.StringVar(value=i18n.tr('common.device_settings_not_read_yet'))
             ttk.Label(row, textvariable=self.var_cfg_raw).pack(side="left", padx=10)
             self.var_cfg_ts = tk.StringVar(value="TS：--")
-            self.var_cfg_pwr = tk.StringVar(value="功率等级：--")
-            self.var_cfg_exp = tk.StringVar(value="扩展频段：--")
+            self.var_cfg_pwr = tk.StringVar(value=i18n.tr('common.power_level'))
+            self.var_cfg_exp = tk.StringVar(value=i18n.tr('common.extended_bands'))
             for v in (self.var_cfg_ts, self.var_cfg_pwr, self.var_cfg_exp):
                 ttk.Label(row, textvariable=v, foreground="#054").pack(side="left", padx=8)
 
             row2 = ttk.Frame(box); row2.pack(fill="x", padx=6, pady=4)
-            ttk.Label(row2, text="功率等级：").pack(side="left")
+            ttk.Label(row2, text=i18n.tr('power.power_level_2')).pack(side="left")
             levels = self._cfg("power", "levels", {})
             level_values = ("-",) + tuple(str(label) for label in levels.keys())
             self.cmb_pwr = ttk.Combobox(row2, width=10, state="readonly", values=level_values)
@@ -1184,37 +1286,37 @@ def launch_gui(verbose: bool = False):
             self.cmb_pwr.pack(side="left", padx=4)
             self.cmb_pwr.bind("<<ComboboxSelected>>", self._update_pwr_byte_preview)
 
-            ttk.Label(row2, text="频段组合：").pack(side="left", padx=(12, 2))
+            ttk.Label(row2, text=i18n.tr('power.band_combination')).pack(side="left", padx=(12, 2))
             ts_tables = self._cfg("power", "ts_tables", {})
             ts_values = tuple(self._ts_ui_value(i) for i in sorted(int(k) for k in ts_tables))
             self.cmb_ts = ttk.Combobox(row2, width=23, state="readonly", values=("-",) + ts_values)
             if ts_values:
                 self.cmb_ts.set("-")
             else:
-                self.cmb_ts.set("该机型未配置频段组合")
+                self.cmb_ts.set(i18n.tr('power.no_band_combination_configured_for_this_model'))
                 self.cmb_ts.configure(state="disabled")
             self.cmb_ts.pack(side="left", padx=4)
             self.cmb_ts.bind("<<ComboboxSelected>>", self._on_ts_changed)
             self.var_exp = tk.BooleanVar(value=False)
             ts_enabled = self._cap("ts_exp_write")
-            self.chk_exp = ttk.Checkbutton(row2, text="EXP 扩展频段",
+            self.chk_exp = ttk.Checkbutton(row2, text=i18n.tr('power.exp_extended_bands'),
                                            variable=self.var_exp, command=self._on_ts_changed,
                                            state=("normal" if ts_enabled else "disabled"))
             self.chk_exp.pack(side="left", padx=8)
-            self.btn_cfg_write = ttk.Button(row2, text="写入功率/频段", command=self.do_cfg_write,
+            self.btn_cfg_write = ttk.Button(row2, text=i18n.tr('power.write_power_bands'), command=self.do_cfg_write,
                                             state=("normal" if ts_enabled else "disabled"))
             self.btn_cfg_write.pack(side="left", padx=4)
 
-            self.var_range = tk.StringVar(value="频段范围预览：--")
+            self.var_range = tk.StringVar(value=i18n.tr('common.band_range_preview'))
             ttk.Label(box, textvariable=self.var_range, foreground="#555",
                       wraplength=980, justify="left").pack(anchor="w", padx=8, pady=(0, 3))
             self._update_ts_preview()
 
             row4 = ttk.Frame(box); row4.pack(fill="x", padx=6, pady=(0, 4))
-            self.var_cfg_byte = tk.StringVar(value="FRAM[7] 写入字节：--")
+            self.var_cfg_byte = tk.StringVar(value=i18n.tr('common.fram_7_write_bytes'))
             ttk.Label(row4, textvariable=self.var_cfg_byte, font=("Consolas", 11, "bold"),
                       foreground=THEME["accent"]).pack(side="left")
-            ttk.Label(row4, text="（十六进制 / 二进制预览，不写设备）",
+            ttk.Label(row4, text=i18n.tr('power.hex_binary_preview_does_not_write_the_device'),
                       foreground="#777").pack(side="left", padx=8)
             self._update_pwr_byte_preview()
 
@@ -1227,7 +1329,7 @@ def launch_gui(verbose: bool = False):
 
         def _region_label(self, code, meta=None):
             meta = meta or (self._region_cfg().get("codes", {}) or {}).get(f"0x{int(code):04X}", {})
-            return f"0x{int(code):04X}  {meta.get('name', '未确认')}"
+            return f"0x{int(code):04X}  {meta.get('name', i18n.tr('power.unconfirmed'))}"
 
         @staticmethod
         def _region_cap_text(caps):
@@ -1251,7 +1353,7 @@ def launch_gui(verbose: bool = False):
                 caps = rows[row] if isinstance(row, int) and 0 <= row < len(rows) else []
                 bands = meta.get("bands") or []
                 self.region_tree.insert("", "end", values=(
-                    key, meta.get("name", "未确认"), self._region_cap_text(caps),
+                    key, meta.get("name", i18n.tr('power.unconfirmed')), self._region_cap_text(caps),
                     self._bands_text(bands, meta.get("bands_note"))))
             if hasattr(self, "var_region_fifty"):
                 fifty = []
@@ -1262,8 +1364,8 @@ def launch_gui(verbose: bool = False):
                     if caps and caps[0] == 50:
                         fifty.append(f"{key} {meta.get('name', '')}")
                 self.var_region_fifty.set(
-                    "50 W 区域：" + ("、".join(fifty) if fifty
-                                      else "无（row 1 无法由区域码到达）使用功率等级写入可达 50 W 的区域。"))
+                    i18n.tr('fram.50_w_regions') + ("、".join(fifty) if fifty
+                                      else i18n.tr('fram.none_row_1_cannot_be_reached_by_region_code_use_')))
 
         def _region_table_pick(self, _event=None):
             sel = self.region_tree.selection()
@@ -1283,7 +1385,7 @@ def launch_gui(verbose: bool = False):
             if bands:
                 return fmt_ranges(bands) + " MHz"
             text = str(note or "").strip()
-            return text or "该区域无发射表"
+            return text or i18n.tr('power.no_tx_table_for_this_region')
 
         def _show_region_state(self, code, meta):
             label = self._region_label(code, meta)
@@ -1295,61 +1397,58 @@ def launch_gui(verbose: bool = False):
                     self.region_tree.see(iid)
                     break
             self.var_region_info.set(
-                f"地区码：0x{code:04X}  {meta.get('name', '未确认')}\n"
-                f"发射频段：{self._bands_text(meta.get('bands'), meta.get('bands_note'))}")
+                i18n.tr('common.region_code_0x_0_1_tx_bands_2').format(format(code, '04X'), meta.get('name', i18n.tr('power.unconfirmed')), self._bands_text(meta.get('bands'), meta.get('bands_note'))))
             row = meta.get("row")
             rows = self._region_cfg().get("cap_rows") or []
             caps = rows[row] if isinstance(row, int) and 0 <= row < len(rows) else []
-            self.log(f"地区码: 0x{code:04X} {meta.get('name', '未确认')}  "
-                     f"上限: {' / '.join(str(x) for x in caps) if caps else '未配置'}")
+            self.log(i18n.tr('common.region_code_0x_0_1_limit_2').format(format(code, '04X'), meta.get('name', i18n.tr('power.unconfirmed')), ' / '.join(str(x) for x in caps) if caps else i18n.tr('misc.not_configured')))
 
         def do_region_read(self):
             if not self._region_cfg():
-                messagebox.showwarning(APP_TITLE, "当前机型配置没有地区码"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.the_current_model_profile_has_no_region_code')); return
             def job(cat):
                 code, info = cat.region_read()
                 if code is None:
-                    raise CatError(f"地区码解析失败: {info.get('raw_hex', '')}")
+                    raise CatError(i18n.tr('common.region_code_parse_failed_0').format(info.get('raw_hex', '')))
                 meta = (self._region_cfg().get("codes", {}) or {}).get(f"0x{code:04X}", {})
                 self.ui(lambda: self._show_region_state(code, meta))
             self.bg(job)
 
         def do_region_write(self):
             if not self._cap("jp_write"):
-                messagebox.showwarning(APP_TITLE, "当前机型配置未启用地区写入"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.region_writing_is_not_enabled_in_this_model_prof')); return
             text = self.cmb_region.get().strip()
             if text in ("", "-"):
-                messagebox.showwarning(APP_TITLE, "请先点“读取地区/频段”，再选择地区码"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.click_read_region_bands_before_selecting_a_regio')); return
             try:
                 code = int(text.split()[0], 16)
             except (ValueError, IndexError):
-                messagebox.showwarning(APP_TITLE, "请选择地区码"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.select_a_region_code')); return
             meta = (self._region_cfg().get("codes", {}) or {}).get(f"0x{code:04X}", {})
-            dev = " DEV 为开发码，会改变可发射频段。" if code == 0x1CB9 else ""
+            dev = i18n.tr('common.dev_is_a_development_code_and_changes_the_tx_ban') if code == 0x1CB9 else ""
             if not self._require_device_identity():
                 return
             if not messagebox.askyesno(
                     APP_TITLE,
-                    f"写入地区码 {self._region_label(code, meta)}？会重建区域设置并重启。{dev}"):
+                    i18n.tr('common.write_region_code_0_this_rebuilds_region_setting').format(self._region_label(code, meta), dev)):
                 return
             def job(cat):
                 cat.region_write(code)
                 try:
                     back, _info = cat.region_read()
                 except Exception as exc:
-                    self._out(f"地区码已写入 0x{code:04X}，回读失败（设备可能正在重启）: {exc}")
+                    self._out(i18n.tr('common.region_code_written_to_0x_0_read_back_failed_the').format(format(code, '04X'), exc))
                     return
                 actual = code if back is None else back
                 meta2 = (self._region_cfg().get("codes", {}) or {}).get(f"0x{actual:04X}", {})
                 def show():
                     self._show_region_state(actual, meta2)
                     if back is None:
-                        self._out(f"地区码已写入 0x{code:04X}，回读无有效数据")
+                        self._out(i18n.tr('common.region_code_written_to_0x_0_read_back_returned_n').format(format(code, '04X')))
                     elif actual == code:
-                        self._out(f"地区码已写入并回读确认: 0x{actual:04X} {meta2.get('name', '未确认')}")
+                        self._out(i18n.tr('common.region_code_written_and_read_back_confirmed_0x_0').format(format(actual, '04X'), meta2.get('name', i18n.tr('power.unconfirmed'))))
                     else:
-                        self._out(f"地区码已写入 0x{code:04X}，回读为 0x{actual:04X}"
-                                  f"（与写入不同，可能被固件归一化）")
+                        self._out(i18n.tr('common.region_code_written_to_0x_0_read_back_0x_1_diffe').format(format(code, '04X'), format(actual, '04X')))
                 self.ui(show)
             self.bg(job)
 
@@ -1385,15 +1484,15 @@ def launch_gui(verbose: bool = False):
                 v = values.get(key)
                 addr = self._class_addr(it)
                 if addr is not None:
-                    parts.append(f"{it.get('name')}={'开' if v else '关'}(0x{addr:04X}={v})")
+                    parts.append(f"{it.get('name')}={i18n.tr('power.on') if v else i18n.tr('power.off')}(0x{addr:04X}={v})")
                 else:
                     parts.append(f"{it.get('name')}={v}")
                 if v:
                     current.append(self._class_label(it))
-            self.var_class_info.set("功率等级：" + "   ".join(parts))
+            self.var_class_info.set(i18n.tr('power.power_level_2') + "   ".join(parts))
             note = str(self._class_cfg().get("note", "") or "")
             self.var_class_note.set(
-                ("当前生效：" + ("、".join(current) if current else "无（全部为 0）")
+                (i18n.tr('power.currently_active') + ("、".join(current) if current else i18n.tr('power.none_all_zero'))
                  + ("\n" + note if note else "")))
             if hasattr(self, "cmb_class") and current:
                 self.cmb_class.set(current[0])
@@ -1401,23 +1500,23 @@ def launch_gui(verbose: bool = False):
         def do_class_read(self):
             items = self._class_items()
             if not items:
-                messagebox.showwarning(APP_TITLE, "当前机型配置没有功率等级"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.the_current_model_profile_has_no_power_levels')); return
             def job(cat):
                 values = cat.class_flags_read()
                 self.ui(lambda: self._render_class_values(values))
-                self.log(f"功率等级: {values}")
+                self.log(i18n.tr('common.power_level_0').format(values))
             self.bg(job)
 
         def do_class_write(self):
             items = self._class_items()
             if not items:
-                messagebox.showwarning(APP_TITLE, "当前机型配置没有功率等级"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.the_current_model_profile_has_no_power_levels')); return
             choice = self.cmb_class.get().strip()
             if choice in ("", "-"):
-                messagebox.showwarning(APP_TITLE, "请先点“读取标志”，再选择要写入的等级"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.click_read_flags_before_selecting_a_level_to_wri')); return
             item_id = self._class_choice_map().get(choice)
             if not item_id:
-                messagebox.showwarning(APP_TITLE, "请选择要写入的功率等级"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.select_a_power_level_to_write')); return
             cfg = self._class_cfg()
             note = str(cfg.get("note", "") or "")
             item = next((it for it in items
@@ -1425,13 +1524,12 @@ def launch_gui(verbose: bool = False):
             sync = item.get("sync") or {}
             sync_text = ""
             if sync:
-                sync_text = (f"\n并同步写子模块 {sync.get('module')} / {sync.get('field')}"
-                             f" = {sync.get('value')}。")
+                sync_text = (i18n.tr('common.and_synchronously_write_submodule_0_1_2').format(sync.get('module'), sync.get('field'), sync.get('value')))
             if not self._require_device_identity():
                 return
             if not messagebox.askyesno(
                     APP_TITLE,
-                    f"把功率等级设为“{choice}”？{note}{sync_text}"):
+                    i18n.tr('common.set_power_level_to_0_1_2').format(choice, note, sync_text)):
                 return
             def job(cat):
                 result = cat.class_flags_write(item_id)
@@ -1441,17 +1539,15 @@ def launch_gui(verbose: bool = False):
                     sync_result = {"done": False, "error": str(exc)}
                 single = self._cfg("fram", "sp_mode", "pair") == "single_byte"
                 values = result
-                self.log(f"功率等级写入: {result}; 子模块同步: {sync_result}")
+                self.log(i18n.tr('common.power_level_write_0_submodule_sync_1').format(result, sync_result))
                 self.ui(lambda: self._render_class_values(values))
-                msg = f"功率等级已写入: {choice}  {result}"
+                msg = i18n.tr('common.power_level_written_0_1').format(choice, result)
                 if single:
-                    msg += f"\n回读: {values}"
+                    msg += i18n.tr('common.read_back_0').format(values)
                 if sync_result.get("done"):
-                    msg += (f"\n已同步 {sync_result['module_name']} "
-                            f"{sync_result['field']} = 0x{sync_result['value']:04X}"
-                            f"\n帧: {'  '.join(sync_result['payloads'])}")
+                    msg += (i18n.tr('common.synchronized_0_1_0x_2_frame_3').format(sync_result['module_name'], sync_result['field'], format(sync_result['value'], '04X'), '  '.join(sync_result['payloads'])))
                 elif sync_result.get("error"):
-                    msg += f"\n子模块同步失败: {sync_result['error']}"
+                    msg += i18n.tr('common.submodule_sync_failed_0').format(sync_result['error'])
                 self._out(msg)
             self.bg(job)
 
@@ -1479,13 +1575,13 @@ def launch_gui(verbose: bool = False):
                     mode_bits = exp_value if (exp and exp_mask) else (0 if exp_mask else None)
                 ranges, _ = effective_ranges(ts, exp, self._profile_cfg(), mode_bits)
             except Exception:
-                self.var_range.set("频段范围预览：--")
+                self.var_range.set(i18n.tr('common.band_range_preview'))
                 return
             note = self._ts_note(ts)
             if not ranges:
-                self.var_range.set("频段范围预览：该机型未配置频段组合")
+                self.var_range.set(i18n.tr('common.band_range_preview_no_band_combination_configure'))
                 return
-            self.var_range.set(f"频段范围预览：{fmt_ranges(ranges)} MHz"
+            self.var_range.set(i18n.tr('common.band_range_preview_0_mhz').format(fmt_ranges(ranges))
                                + (f"（{note}）" if note else ""))
 
         def _update_pwr_byte_preview(self, _event=None):
@@ -1502,12 +1598,12 @@ def launch_gui(verbose: bool = False):
                 new = (old & ~(ts_mask | pwr_mask | exp_mask)) | (bits & pwr_mask)
                 new |= (ts & ts_mask) | (exp_value if exp else 0)
             except Exception:
-                self.var_cfg_byte.set("FRAM[7] 写入字节：--")
+                self.var_cfg_byte.set(i18n.tr('common.fram_7_write_bytes'))
                 return
             b = f"{new:08b}"
-            cur = f"当前 0x{old:02X}" if self.cfg_pair else "未读取"
+            cur = i18n.tr('common.current_0x_0').format(format(old, '02X')) if self.cfg_pair else i18n.tr('common.not_read')
             self.var_cfg_byte.set(
-                f"FRAM[7] 写入字节：0x{new:02X}  {b[:4]} {b[4:]}  （{cur}）")
+                i18n.tr('common.fram_7_write_bytes_0x_0_1_2_3').format(format(new, '02X'), b[:4], b[4:], cur))
 
         def _render_cfg(self, b0: int, b1: int, raw: bytes | None = None):
             if threading.current_thread() is not threading.main_thread():
@@ -1524,22 +1620,22 @@ def launch_gui(verbose: bool = False):
             addr = int(self._cfg("power", "config_pair_addr",
                                  self._cfg("fram", "config_pair_addr", 0)) or 0)
             self.cfg_pair = (b0, b1)
-            self.var_cfg_raw.set(f"设备设置已读取（配置对 0x{addr:04X}）")
+            self.var_cfg_raw.set(i18n.tr('power.device_settings_read_config_pair_0x_0').format(format(addr, '04X')))
             if ts_mask == 0:
-                self.var_cfg_ts.set("频段组合：未配置")
+                self.var_cfg_ts.set(i18n.tr('power.band_combination_not_configured'))
             else:
-                self.var_cfg_ts.set(f"频段组合：{self._ts_label(ts)}")
-            level_name = next((str(label) for label, value in levels.items() if int(value) == bits), "未识别功率等级")
-            self.var_cfg_pwr.set(f"功率等级：{level_name}")
+                self.var_cfg_ts.set(i18n.tr('power.band_combination_0').format(self._ts_label(ts)))
+            level_name = next((str(label) for label, value in levels.items() if int(value) == bits), i18n.tr('power.unrecognized_power_level'))
+            self.var_cfg_pwr.set(i18n.tr('power.power_level_0').format(level_name))
             if exp_mask:
                 mode_labels = self._cfg("power", "mode_labels", {}) or {}
-                mode_text = mode_labels.get(str(mode_bits), "开启" if exp else "关闭")
+                mode_text = mode_labels.get(str(mode_bits), i18n.tr('power.on_2') if exp else i18n.tr('power.off_2'))
                 if mode_labels:
-                    self.var_cfg_exp.set(f"频段表模式：{mode_text}")
+                    self.var_cfg_exp.set(i18n.tr('power.band_table_mode_0').format(mode_text))
                 else:
-                    self.var_cfg_exp.set(f"扩展频段：{mode_text}")
+                    self.var_cfg_exp.set(i18n.tr('power.extended_bands_0').format(mode_text))
             else:
-                self.var_cfg_exp.set("扩展频段：未配置")
+                self.var_cfg_exp.set(i18n.tr('power.extended_bands_not_configured'))
             if self.cmb_ts.cget("state") != "disabled":
                 self.cmb_ts.set(self._ts_ui_value(ts))
             self.var_exp.set(exp)
@@ -1551,14 +1647,14 @@ def launch_gui(verbose: bool = False):
         def do_cfg_read(self):
             def job(cat):
                 b0, b1, r = cat.read_config_pair()
-                self.log("已读取功率与频率设置")
+                self.log(i18n.tr('common.power_and_frequency_settings_read'))
                 self._render_cfg(b0, b1, r)
-                self._out("已读取设备功率与频率设置")
+                self._out(i18n.tr('common.device_power_and_frequency_settings_read'))
             self.bg(job)
 
         def _need_cfg(self) -> bool:
             if self.cfg_pair is None:
-                messagebox.showwarning(APP_TITLE, "请先点“读取配置”，再做预览/写入。")
+                messagebox.showwarning(APP_TITLE, i18n.tr('service.click_read_config_before_previewing_or_writing'))
                 return False
             return True
 
@@ -1568,7 +1664,7 @@ def launch_gui(verbose: bool = False):
             can_pwr = self._cap("power_class_write")
             can_ts = self._cap("ts_exp_write")
             if not (can_pwr or can_ts):
-                messagebox.showwarning(APP_TITLE, "当前机型未配置可写的功率/频段位")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.the_current_model_profile_has_no_writable_power_'))
                 return
             try:
                 b0, old = self.cfg_pair
@@ -1585,44 +1681,43 @@ def launch_gui(verbose: bool = False):
                     exp_value if (exp and exp_mask) else (0 if exp_mask else None))
                 parts = []
                 if pwr_mask:
-                    parts.append(f"功率 {self._power_label(bits)}")
+                    parts.append(i18n.tr('common.power_0').format(self._power_label(bits)))
                 if ts_mask:
-                    parts.append(f"频段 {self._ts_label(ts)}")
+                    parts.append(i18n.tr('common.band_0').format(self._ts_label(ts)))
                 if can_ts:
-                    parts.append(f"EXP {'开' if exp else '关'}")
+                    parts.append(f"EXP {i18n.tr('power.on') if exp else i18n.tr('power.off')}")
             except Exception as e:
                 messagebox.showwarning(APP_TITLE, str(e)); return
             if not self._require_device_identity():
                 return
             if not messagebox.askyesno(
                     APP_TITLE,
-                    f"写入 FRAM[7]：{'，'.join(parts)}？\n"
-                    f"范围：{fmt_ranges(ranges) if ranges else '未配置'} MHz；写后需重启。"):
+                    i18n.tr('common.write_fram_7_0_range_1_mhz_reboot_after_writing').format('，'.join(parts), fmt_ranges(ranges) if ranges else i18n.tr('misc.not_configured'))):
                 return
             def job(cat):
                 cat.write_config_pair(b0, new)
                 self._render_cfg(b0, new)
-                self.log(f"FRAM[7] 已写入：{'，'.join(parts)}")
+                self.log(i18n.tr('common.fram_7_written_0').format('，'.join(parts)))
             self.bg(job)
 
         def do_service_mode(self):
             if not self._cap("service_mode"):
-                messagebox.showwarning(APP_TITLE, "当前机型配置未启用服务模式命令")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.service_mode_command_is_not_enabled_in_this_mode'))
                 return
             value = self._cfg("service_mode", "enter_value")
             if value is None:
-                messagebox.showwarning(APP_TITLE, "当前机型配置未提供服务模式入口值")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.the_current_model_profile_provides_no_service_mo'))
                 return
             if not self.cat.zz_prefix:
-                messagebox.showwarning(APP_TITLE, "当前机型配置缺少 ZZ 前缀")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.the_current_model_profile_is_missing_the_zz_pref'))
                 return
             command = f"ZZ{self.cat.zz_prefix}{int(value):02X};"
-            if not messagebox.askyesno(APP_TITLE, f"发送 {command} 进入服务模式？"):
+            if not messagebox.askyesno(APP_TITLE, i18n.tr('common.send_0_to_enter_service_mode').format(command)):
                 return
             def job(cat):
                 cat.zz(int(value))
-                self.log(f"已发送 {command}")
-                self._q_show_quick("服务模式", f"> {command}\n< 无回包")
+                self.log(i18n.tr('common.sent_0').format(command))
+                self._q_show_quick(i18n.tr('common.service_mode'), i18n.tr('common.0_no_response').format(command))
             self.bg(job)
 
         # ---------------- 机型配置辅助 ----------------
@@ -1643,14 +1738,14 @@ def launch_gui(verbose: bool = False):
 
         def _refresh_model_banner(self):
             p = self._selected_profile() if hasattr(self, "cmb_profile") else None
-            model = p.get("name", p.get("id", "未选择")) if p else "未选择"
+            model = p.get("name", p.get("id", i18n.tr("app.model.none"))) if p else i18n.tr("app.model.none")
             if p:
-                model += "（真机已验证）" if p.get("verified") else "（未验证）"
-            link = f"连接：{self.link.describe()}"
-            identity = (f"设备 ID：{getattr(self, 'detected_device_id', '未查询')}"
-                        f"  |  VE：{getattr(self, 'detected_version', '未查询')[:32]}")
+                model += i18n.tr("app.model.verified") if p.get("verified") else i18n.tr("app.model.unverified")
             if hasattr(self, "var_model_info"):
-                self.var_model_info.set(f"机型：{model}  |  {link}  |  {identity}")
+                device = getattr(self, 'detected_device_id', '') or i18n.tr("common.not_queried")
+                version = getattr(self, 'detected_version', '') or i18n.tr("common.not_queried")
+                self.var_model_info.set(i18n.tr("app.model.banner").format(
+                    model=model, link=self.link.describe(), device=device, ve=version[:32]))
 
         def _apply_model_tab_gating(self):
             p = self._profile_cfg()
@@ -1665,13 +1760,13 @@ def launch_gui(verbose: bool = False):
 
             region = bool(power.get("region"))
             tabs = {
-                "杂项": on("quick_commands"),
+                i18n.tr("tab.misc"): on("quick_commands"),
                 "FRAM": on("fram_raw_access"),
-                "服务菜单": on("service_menu"),
-                "PE 参数均衡": on("pe_calibration"),
-                "子模块": bool(self._module_cfgs()),
-                "备份与恢复": on("full_backup") or on("fram_full_read"),
-                "功率 / 频段": region or bool(power.get("levels") or power.get("ts_tables")),
+                i18n.tr("tab.service"): on("service_menu"),
+                i18n.tr("tab.pe"): on("pe_calibration"),
+                i18n.tr("tab.modules"): bool(self._module_cfgs()),
+                i18n.tr("tab.backup"): on("full_backup") or on("fram_full_read"),
+                i18n.tr("tab.power"): region or bool(power.get("levels") or power.get("ts_tables")),
             }
             for tab in self.nb.tabs():
                 label = self.nb.tab(tab, "text")
@@ -1803,34 +1898,34 @@ def launch_gui(verbose: bool = False):
             ts_labels = tuple(self._ts_ui_value(i) for i in sorted(int(k) for k in ts_tables))
             put("cmb_ts", values=("-",) + ts_labels,
                 state=("readonly" if ts_labels and get("capabilities", "ts_exp_write") else "disabled"))
-            self.cmb_ts.set("-" if ts_labels else "该机型未配置频段组合")
-            put("btn_e0", text=f"E0 读取 ({get('dumps', 'e0_length') or '未配置'})")
-            put("btn_e8", text=f"E8 读取 ({get('dumps', 'e8_length') or '未配置'})")
-            put("btn_spard", text=f"SPARD 读取 ({get('settings_table', 'length') or '未配置'}B)")
+            self.cmb_ts.set("-" if ts_labels else i18n.tr('power.no_band_combination_configured_for_this_model'))
+            put("btn_e0", text=i18n.tr('misc.e0_read_0').format(get('dumps', 'e0_length') or i18n.tr('misc.not_configured')))
+            put("btn_e8", text=i18n.tr('misc.e8_read_0').format(get('dumps', 'e8_length') or i18n.tr('misc.not_configured')))
+            put("btn_spard", text=i18n.tr('misc.spard_read_0_b').format(get('settings_table', 'length') or i18n.tr('misc.not_configured')))
             if hasattr(self, "bk_widgets"):
-                self.bk_widgets["table"].configure(text=f"设置/校准表({get('settings_table', 'length') or '未配置'}B)")
-                self.bk_widgets["e0"].configure(text=f"E0 ({get('dumps', 'e0_length') or '未配置'}B)")
-                self.bk_widgets["e8"].configure(text=f"E8 ({get('dumps', 'e8_length') or '未配置'}B)")
+                self.bk_widgets["table"].configure(text=i18n.tr('common.settings_calibration_table_0_b').format(get('settings_table', 'length') or i18n.tr('misc.not_configured')))
+                self.bk_widgets["e0"].configure(text=f"E0 ({get('dumps', 'e0_length') or i18n.tr('misc.not_configured')}B)")
+                self.bk_widgets["e8"].configure(text=f"E8 ({get('dumps', 'e8_length') or i18n.tr('misc.not_configured')}B)")
             fill("ent_fram_s", f"{FRAM_ADDRESS_MIN:04X}")
             fill("ent_fram_e", f"{FRAM_ADDRESS_MAX:04X}")
             single = get("fram", "sp_mode") == "single_byte"
-            put("lbl_fram_data", text=("数据(1字节 hex):" if single else "数据(2字节 hex):"))
-            put("btn_reg_read", text=("读 1 字节" if single else "读 2 字节"))
-            put("btn_reg_write", text=("写 1 字节" if single else "写 2 字节"))
+            put("lbl_fram_data", text=(i18n.tr('common.data_1_byte_hex') if single else i18n.tr('common.data_2_byte_hex')))
+            put("btn_reg_read", text=(i18n.tr('common.read_1_byte') if single else i18n.tr('common.read_2_bytes')))
+            put("btn_reg_write", text=(i18n.tr('common.write_1_byte') if single else i18n.tr('common.write_2_bytes')))
             fill("ent_data", "00" if single else "0000")
             setv("var_region_note", str(self._region_cfg().get("note", "") or ""))
             if self._class_items():
                 if not self.class_box.winfo_manager():
                     self.class_box.pack(fill="x", pady=4)
                 self._refresh_class_choice()
-                setv("var_class_info", "功率等级：未读取")
+                setv("var_class_info", i18n.tr('common.power_level_not_read'))
                 setv("var_class_note", str(self._class_cfg().get("note", "") or ""))
                 put("cmb_class", state="readonly")
                 put("btn_class_read", state="normal")
                 put("btn_class_write", state="normal")
             else:
                 self.class_box.pack_forget()
-                setv("var_class_info", "当前机型未配置功率等级")
+                setv("var_class_info", i18n.tr('common.no_power_levels_configured_for_this_model'))
                 setv("var_class_note", "")
                 put("cmb_class", state="disabled")
                 put("btn_class_read", state="disabled")
@@ -1838,8 +1933,7 @@ def launch_gui(verbose: bool = False):
             if hasattr(self, "cmb_module"):
                 self._refresh_modules()
             setv("var_fram_range_label",
-                 f"地址为十六进制 · 完整范围 0x{FRAM_ADDRESS_MIN:04X}–0x{FRAM_ADDRESS_MAX:04X}"
-                 f"（{FRAM_ADDRESS_MAX - FRAM_ADDRESS_MIN + 1:,} 字节）")
+                 i18n.tr('common.addresses_are_hexadecimal_full_range_0x_0_0x_1_2').format(format(FRAM_ADDRESS_MIN, '04X'), format(FRAM_ADDRESS_MAX, '04X'), format(FRAM_ADDRESS_MAX - FRAM_ADDRESS_MIN + 1, ',')))
             fill("ent_mem_s", f"{FRAM_ADDRESS_MIN:04X}")
             fill("ent_mem_e", f"{FRAM_ADDRESS_MAX:04X}")
             if hasattr(self, "fram_tree"):
@@ -1850,7 +1944,7 @@ def launch_gui(verbose: bool = False):
                     self.fram_tree.insert("", "end", iid=f"r{row['start_i']:04X}",
                         values=(row["start"], f"0x{inclusive:04X}", row["size"],
                                 row.get("purpose") or row["name"],
-                                _CONFIDENCE_CN.get(row.get("confidence", ""), row.get("confidence", "")), "--"))
+                                i18n.tr(_CONFIDENCE_KEYS.get(row.get("confidence", ""), row.get("confidence", ""))), "--"))
             if hasattr(self, "sm_tree"):
                 self._refresh_service_tree()
             variants = self._sm_variants()
@@ -1861,19 +1955,19 @@ def launch_gui(verbose: bool = False):
                     if str(i.get("id")) == str(self.service_variant)), labels[0]))
             else:
                 put("cmb_sm_variant", values=(), state="disabled")
-                self.cmb_sm_variant.set("该机型单一表")
+                self.cmb_sm_variant.set(i18n.tr('common.single_table_for_this_model'))
             self._update_sm_info()
             spn = get("service_menu", "spn") or {}
             fmt = str(spn.get("format", ""))
             if fmt in ("h8", "h8_sentinel"):
-                put("btn_sm_spn_write", text="SPN 写项目号")
-                put("btn_sm_spn_read", text="SPN 读项目号")
+                put("btn_sm_spn_write", text=i18n.tr('common.spn_write_item_number'))
+                put("btn_sm_spn_read", text=i18n.tr('common.spn_read_item_number'))
             elif fmt == "index_rw":
-                put("btn_sm_spn_write", text="SPN 按索引写值")
-                put("btn_sm_spn_read", text="SPN 按索引读值")
+                put("btn_sm_spn_write", text=i18n.tr('common.spn_write_value_by_index'))
+                put("btn_sm_spn_read", text=i18n.tr('common.spn_read_value_by_index'))
             else:
-                put("btn_sm_spn_write", text="SPN 写")
-                put("btn_sm_spn_read", text="SPN 读")
+                put("btn_sm_spn_write", text=i18n.tr('common.spn_write'))
+                put("btn_sm_spn_read", text=i18n.tr('common.spn_read'))
             put("btn_sm_spn_write", state=("normal" if fmt else "disabled"))
             put("btn_sm_spn_read", state=("normal" if fmt and spn.get("read") else "disabled"))
             self.var_sm_spn_save.set(False)
@@ -1887,8 +1981,7 @@ def launch_gui(verbose: bool = False):
             table_start = get("settings_table", "start_addr")
             if table_start is not None:
                 fill("ent_taddr", f"{int(table_start):04X}")
-            setv("var_pe_note", f"PE 参数地址：{self._pe_addr_text()}\n"
-                "PE 写会直接改参数均衡并立即写 FRAM；请先备份当前机型相关 FRAM 区域。")
+            setv("var_pe_note", i18n.tr('common.pe_parameter_address_0_a_pe_write_directly_chang').format(self._pe_addr_text()))
             region = get("power", "region") or {}
             if region:
                 values = tuple(self._region_label(int(code, 16), meta)
@@ -1897,7 +1990,7 @@ def launch_gui(verbose: bool = False):
                 self.cmb_region.set("-")
                 anchor = self.power_cfg_box if self.power_cfg_box.winfo_manager() else self.power_anchor
                 self.region_box.pack(fill="x", pady=4, before=anchor)
-                setv("var_region_info", "地区：未读取")
+                setv("var_region_info", i18n.tr('common.region_not_read'))
                 self._fill_region_table()
             else:
                 self.region_box.pack_forget()
@@ -1910,12 +2003,12 @@ def launch_gui(verbose: bool = False):
             if hasattr(self, "km_entries"):
                 for e in self.km_entries:
                     e.delete(0, "end")
-            setv("var_km_status", "未读取（空文本写入会清空该槽）")
+            setv("var_km_status", i18n.tr('misc.not_read_writing_empty_text_clears_the_slot'))
             setv("var_exp", False)
-            for name, text in (("var_cfg_raw", "尚未读取设备设置"), ("var_cfg_ts", "频段组合：--"),
-                               ("var_cfg_pwr", "功率等级：--"), ("var_cfg_exp", "扩展频段：--"),
-                               ("var_cfg_byte", "FRAM[7] 写入字节：--"), ("var_range", "频段范围预览：--"),
-                               ("var_region_info", "地区：未读取")):
+            for name, text in (("var_cfg_raw", i18n.tr('common.device_settings_not_read_yet')), ("var_cfg_ts", i18n.tr('common.band_combination')),
+                               ("var_cfg_pwr", i18n.tr('common.power_level')), ("var_cfg_exp", i18n.tr('common.extended_bands')),
+                               ("var_cfg_byte", i18n.tr('common.fram_7_write_bytes')), ("var_range", i18n.tr('common.band_range_preview')),
+                               ("var_region_info", i18n.tr('common.region_not_read'))):
                 setv(name, text)
             if hasattr(self, "cmb_ts"):
                 self._update_ts_preview()
@@ -1996,7 +2089,7 @@ def launch_gui(verbose: bool = False):
         def _module_pick(self, _event=None):
             mod = self._module_selected()
             if not mod:
-                self.var_module_info.set("当前机型未配置子模块")
+                self.var_module_info.set(i18n.tr('modules.no_submodules_configured_for_this_model'))
                 self.var_mod_gate.set("")
                 for combo in (self.cmb_mod_action, self.cmb_mod_value):
                     combo.configure(values=(), state="disabled")
@@ -2005,10 +2098,9 @@ def launch_gui(verbose: bool = False):
                     btn.configure(state="disabled")
                 return
             fwd = mod.get("forward") or {}
-            info = [f"帧前缀 {mod.get('frame_prefix', '?')}"]
+            info = [i18n.tr('modules.frame_prefix_0').format(mod.get('frame_prefix', '?'))]
             if fwd.get("command"):
-                info.append(f"发送 {fwd.get('command')}{fwd.get('direction', '')}"
-                            f"{fwd.get('key', '')}")
+                info.append(i18n.tr('modules.send_0_1_2').format(fwd.get('command'), fwd.get('direction', ''), fwd.get('key', '')))
             self.var_module_info.set("  |  ".join(info))
             self.var_mod_gate.set("\n".join(
                 n for n in (str(mod.get("note") or ""), str(fwd.get("note") or "")) if n))
@@ -2059,79 +2151,75 @@ def launch_gui(verbose: bool = False):
             mod = self._module_selected()
             field = self._mod_action_field()
             if not mod or not field or not self.cmb_mod_value.get():
-                messagebox.showwarning(APP_TITLE, "请先选择子模块、发送项与值"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.select_a_submodule_item_and_value_first')); return
             value = self._mod_selected_value()
             frames = self.cat.module_field_payloads(mod, field, value)
             if not self._require_device_identity():
                 return
             if not messagebox.askyesno(
                     APP_TITLE,
-                    f"确认向子模块 {mod.get('name')} 写入"
-                    f"“{field.get('name')}”= {self.cmb_mod_value.get()}？\n"
-                    f"将经 USB CAT 转发：\n" + "\n".join(frames) +
-                    f"\n{mod.get('note', '')}\n继续？"):
+                    i18n.tr('common.write_1_2_to_submodule_0_it_will_be_forwarded_vi').format(mod.get('name'), field.get('name'), self.cmb_mod_value.get()) + "\n".join(frames) +
+                    i18n.tr('common.0_continue').format(mod.get('note', ''))):
                 return
             def job(cat):
                 cat.module_write_field(mod, field, value)
-                self.log(f"子模块 {mod.get('id')} 写入 {field.get('name')} = "
-                         f"0x{value:04X}：{'  '.join(frames)}")
+                self.log(i18n.tr('common.submodule_0_write_1_0x_2_3').format(mod.get('id'), field.get('name'), format(value, '04X'), '  '.join(frames)))
                 self._out(
-                                    f"已发送 {field.get('name')} = 0x{value:04X}\n"
-                                    f"{'  '.join(frames)}\n")
+                                    i18n.tr('common.sent_0_0x_1_2').format(field.get('name'), format(value, '04X'), '  '.join(frames)))
             self.bg(job)
 
         def do_module_read(self):
             mod = self._module_selected()
             field = self._mod_action_field()
             if not mod or not field:
-                messagebox.showwarning(APP_TITLE, "请先选择子模块与发送项"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.select_a_submodule_and_item_first')); return
             def job(cat):
                 info = cat.module_word_read(mod, int(field.get("offset", 0) or 0))
                 value = info.get("value")
-                self.log(f"子模块读取 {field.get('name')}: {hexs_ascii(info['raw'])}")
-                text = f"0x{value:04X}" if value is not None else "无回包"
+                self.log(i18n.tr('common.submodule_read_0_1').format(field.get('name'), hexs_ascii(info['raw'])))
+                text = f"0x{value:04X}" if value is not None else i18n.tr('common.no_response')
                 self._out(
-                                    f"读取 {field.get('name')}: {text}\n")
+                                    i18n.tr('common.read_0_1').format(field.get('name'), text))
             self.bg(job)
 
         def do_module_custom(self):
             mod = self._module_selected()
             if not mod:
-                messagebox.showwarning(APP_TITLE, "当前机型未配置子模块"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('modules.no_submodules_configured_for_this_model')); return
             payload = self.ent_mod_custom.get().strip()
             if not payload:
-                messagebox.showwarning(APP_TITLE, "请输入要转发的命令"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.enter_the_command_to_forward')); return
             if not self._require_device_identity():
                 return
             if not messagebox.askyesno(
                     APP_TITLE,
-                    f"确认向子模块 {mod.get('name')} 转发：\n{payload}\n"
-                    f"{mod.get('note', '')}"):
+                    i18n.tr('common.forward_to_submodule_0_1_2').format(mod.get('name'), payload, mod.get('note', ''))):
                 return
             def job(cat):
                 try:
                     reply = cat.module_forward(mod, payload, expect=-1, timeout=0.8)
                 except (ValueError, CatError) as exc:
-                    self.log(f"转发失败: {exc}")
-                    self._out( f"转发失败：{exc}\n")
+                    self.log(i18n.tr('common.forward_failed_0').format(exc))
+                    self._out( i18n.tr('common.forward_failed_0_2').format(exc))
                     return
-                self.log(f"子模块转发 {payload}: {hexs_ascii(reply) if reply else '无回包'}")
+                self.log(i18n.tr('common.submodule_forward_0_1').format(payload, hexs_ascii(reply) if reply else i18n.tr('common.no_response')))
                 self._out(
-                                    f"转发 {payload}\n回包: {hexs_ascii(reply) if reply else '无'}\n")
+                                    i18n.tr('common.forward_0_response_1').format(payload, hexs_ascii(reply) if reply else i18n.tr('common.none')))
             self.bg(job)
 
         def _tab_modules(self):
             f = ttk.Frame(self.nb, padding=10)
-            self.nb.add(f, text="子模块")
+            f._i18n_tab = "tab.modules"
+            self.nb.add(f, text=i18n.tr("tab.modules"))
             self.mod_tab = f
             self._mod_value_map = {}
 
             r0 = ttk.Frame(f); r0.pack(fill="x", pady=4)
-            ttk.Label(r0, text="子模块：").pack(side="left")
+            ttk.Label(r0, text=i18n.tr('modules.submodule')).pack(side="left")
             self.cmb_module = ttk.Combobox(r0, width=34, state="readonly")
             self.cmb_module.pack(side="left", padx=4)
             self.cmb_module.bind("<<ComboboxSelected>>", self._module_pick)
-            self.var_module_info = tk.StringVar(value="未选择子模块")
+            self.var_module_info = tk.StringVar(value=i18n.tr('modules.no_submodule_selected'))
             ttk.Label(r0, textvariable=self.var_module_info, foreground="#555").pack(
                 side="left", padx=10)
             self.var_mod_gate = tk.StringVar(value="")
@@ -2139,27 +2227,27 @@ def launch_gui(verbose: bool = False):
                       wraplength=980, justify="left").pack(anchor="w", padx=6)
 
             r1 = ttk.Frame(f); r1.pack(fill="x", pady=4)
-            ttk.Label(r1, text="发送项：").pack(side="left")
+            ttk.Label(r1, text=i18n.tr('modules.item')).pack(side="left")
             self.cmb_mod_action = ttk.Combobox(r1, width=24, state="readonly")
             self.cmb_mod_action.pack(side="left", padx=4)
             self.cmb_mod_action.bind("<<ComboboxSelected>>", self._on_mod_action)
-            ttk.Label(r1, text="值：").pack(side="left", padx=(8, 2))
+            ttk.Label(r1, text=i18n.tr('modules.value')).pack(side="left", padx=(8, 2))
             self.cmb_mod_value = ttk.Combobox(r1, width=26, state="readonly")
             self.cmb_mod_value.pack(side="left", padx=4)
-            self.btn_mod_send = ttk.Button(r1, text="发送到子模块",
+            self.btn_mod_send = ttk.Button(r1, text=i18n.tr('modules.send_to_submodule'),
                                            command=self.do_module_send)
             self.btn_mod_send.pack(side="left", padx=4)
-            self.btn_mod_read = self._btn(r1, "读取字段", self.do_module_read)
+            self.btn_mod_read = self._btn(r1, i18n.tr('modules.read_field'), self.do_module_read)
 
-            self.mod_custom_box = ttk.LabelFrame(f, text="自定义命令（直接转发给子模块）")
+            self.mod_custom_box = ttk.LabelFrame(f, text=i18n.tr('modules.custom_command_forward_directly_to_submodule'))
             self.mod_custom_box.pack(fill="x", pady=4)
             c1 = ttk.Frame(self.mod_custom_box); c1.pack(fill="x", padx=6, pady=6)
-            ttk.Label(c1, text="命令：").pack(side="left")
+            ttk.Label(c1, text=i18n.tr('modules.command')).pack(side="left")
             self.ent_mod_custom = ttk.Entry(c1, width=62)
             self.ent_mod_custom.pack(side="left", padx=4)
-            self.btn_mod_custom = self._btn(c1, "发送自定义", self.do_module_custom)
+            self.btn_mod_custom = self._btn(c1, i18n.tr('modules.send_custom'), self.do_module_custom)
             ttk.Label(self.mod_custom_box,
-                      text="输入完整帧，例如 EXT3MW000100D8;；前 2 个字符同时充当命令键。",
+                      text=i18n.tr('modules.enter_the_full_frame_e_g_ext3mw000100d8_the_firs'),
                       foreground="#777", wraplength=980, justify="left").pack(
                           anchor="w", padx=8, pady=(0, 4))
 
@@ -2170,65 +2258,64 @@ def launch_gui(verbose: bool = False):
             self.nb.add(f, text="FRAM")
 
             top = ttk.Frame(f); top.pack(fill="x", pady=3)
-            ttk.Button(top, text="读取区间", command=self.do_fram_read_range).pack(side="left", padx=3)
-            self.btn_fram_dump_write = self._btn(top, "写入表格", self.do_fram_write_table)
-            ttk.Button(top, text="读取全部（跳过保留区）", command=self.do_fram_read_all).pack(side="left", padx=3)
-            ttk.Button(top, text="完整转储（含保留区）", command=self.do_quick_backup).pack(side="left", padx=3)
-            ttk.Button(top, text="导入 TI-TXT", command=self.do_fram_import).pack(side="left", padx=3)
-            ttk.Button(top, text="导出 TI-TXT", command=self.do_fram_export).pack(side="left", padx=3)
+            ttk.Button(top, text=i18n.tr('fram.read_range'), command=self.do_fram_read_range).pack(side="left", padx=3)
+            self.btn_fram_dump_write = self._btn(top, i18n.tr('fram.write_table'), self.do_fram_write_table)
+            ttk.Button(top, text=i18n.tr('fram.read_all_skip_reserved'), command=self.do_fram_read_all).pack(side="left", padx=3)
+            ttk.Button(top, text=i18n.tr('fram.full_dump_including_reserved'), command=self.do_quick_backup).pack(side="left", padx=3)
+            ttk.Button(top, text=i18n.tr('fram.import_ti_txt'), command=self.do_fram_import).pack(side="left", padx=3)
+            ttk.Button(top, text=i18n.tr('fram.export_ti_txt'), command=self.do_fram_export).pack(side="left", padx=3)
 
             r = ttk.Frame(f); r.pack(fill="x", pady=3)
-            ttk.Label(r, text="起(hex):").pack(side="left")
+            ttk.Label(r, text=i18n.tr('fram.start_hex')).pack(side="left")
             self.ent_fram_s = ttk.Entry(r, width=8); self.ent_fram_s.insert(0, f"{FRAM_ADDRESS_MIN:04X}")
             self.ent_fram_s.pack(side="left", padx=4)
-            ttk.Label(r, text="止(hex,含):").pack(side="left")
+            ttk.Label(r, text=i18n.tr('fram.end_hex_inclusive')).pack(side="left")
             self.ent_fram_e = ttk.Entry(r, width=8); self.ent_fram_e.insert(0, f"{FRAM_ADDRESS_MAX:04X}")
             self.ent_fram_e.pack(side="left", padx=4)
             self.var_fram_range_label = tk.StringVar(
-                value=f"地址为十六进制 · 完整范围 0x{FRAM_ADDRESS_MIN:04X}–0x{FRAM_ADDRESS_MAX:04X}"
-                      f"（{FRAM_ADDRESS_MAX - FRAM_ADDRESS_MIN + 1:,} 字节）")
+                value=i18n.tr('common.addresses_are_hexadecimal_full_range_0x_0_0x_1_2').format(format(FRAM_ADDRESS_MIN, '04X'), format(FRAM_ADDRESS_MAX, '04X'), format(FRAM_ADDRESS_MAX - FRAM_ADDRESS_MIN + 1, ',')))
             ttk.Label(r, textvariable=self.var_fram_range_label,
                       style="Subtle.TLabel").pack(side="left", padx=10)
 
-            ops = ttk.LabelFrame(f, text="单地址读写")
+            ops = ttk.LabelFrame(f, text=i18n.tr('fram.single_address_read_write'))
             ops.pack(fill="x", pady=3)
             g = ttk.Frame(ops); g.pack(fill="x", padx=6, pady=3)
-            ttk.Label(g, text="FRAM 地址(hex):").pack(side="left")
+            ttk.Label(g, text=i18n.tr('fram.fram_address_hex')).pack(side="left")
             self.ent_addr = ttk.Entry(g, width=8); self.ent_addr.insert(0, "0100")
             self.ent_addr.pack(side="left", padx=4)
-            self.lbl_fram_data = ttk.Label(g, text="数据(2字节 hex):")
+            self.lbl_fram_data = ttk.Label(g, text=i18n.tr('common.data_2_byte_hex'))
             self.lbl_fram_data.pack(side="left")
             self.ent_data = ttk.Entry(g, width=10); self.ent_data.insert(0, "0000")
             self.ent_data.pack(side="left", padx=4)
-            self.btn_reg_read = ttk.Button(g, text="读 2 字节", command=self.do_reg_read)
+            self.btn_reg_read = ttk.Button(g, text=i18n.tr('common.read_2_bytes'), command=self.do_reg_read)
             self.btn_reg_read.pack(side="left", padx=6)
-            self.btn_reg_write = ttk.Button(g, text="写 2 字节", command=self.do_reg_write)
+            self.btn_reg_write = ttk.Button(g, text=i18n.tr('common.write_2_bytes'), command=self.do_reg_write)
             self.btn_reg_write.pack(side="left", padx=6)
-            ttk.Label(g, text="设置表地址(hex):").pack(side="left", padx=(14, 2))
+            ttk.Label(g, text=i18n.tr('fram.settings_table_address_hex')).pack(side="left", padx=(14, 2))
             self.ent_taddr = ttk.Entry(g, width=8)
             table_start = self._cfg("settings_table", "start_addr")
             if table_start is not None:
                 self.ent_taddr.insert(0, f"{int(table_start):04X}")
             self.ent_taddr.pack(side="left", padx=4)
-            ttk.Label(g, text="数据(1字节 hex):").pack(side="left")
+            ttk.Label(g, text=i18n.tr('common.data_1_byte_hex')).pack(side="left")
             self.ent_tdata = ttk.Entry(g, width=6); self.ent_tdata.insert(0, "00")
             self.ent_tdata.pack(side="left", padx=4)
-            self.btn_tab_read = self._btn(g, "读 1 字节", self.do_tab_read)
-            self.btn_tab_write = self._btn(g, "写 1 字节", self.do_tab_write)
+            self.btn_tab_read = self._btn(g, i18n.tr('common.read_1_byte'), self.do_tab_read)
+            self.btn_tab_write = self._btn(g, i18n.tr('common.write_1_byte'), self.do_tab_write)
 
 
             left = ttk.Frame(f)
             left.pack(fill="both", expand=True, pady=4)
             head = ttk.Frame(left)
             head.pack(fill="x")
-            ttk.Label(head, text="FRAM 区域 / 数值（* = 待写入；仅写实际变化的字节）").pack(side="left")
-            ttk.Button(head, text="编辑选中区域…",
+            ttk.Label(head, text=i18n.tr('fram.fram_regions_values_pending_write_only_changed_b')).pack(side="left")
+            ttk.Button(head, text=i18n.tr('fram.edit_selected_region'),
                        command=self._edit_selected_fram_region).pack(side="right")
             cols = ("start", "end", "size", "name", "conf", "cur")
             tree_box, self.fram_tree = self._tree(left, cols, (
-                    ("start", "起", 58), ("end", "止(含)", 58), ("size", "大小", 48),
-                    ("name", "区域", 330), ("conf", "置信", 58),
-                    ("cur", "数值预览（双击编辑整段，* 待写）", 560)), 20)
+                    ("start", i18n.tr('fram.start'), 58), ("end", i18n.tr('fram.end_incl'), 58), ("size", i18n.tr('fram.size'), 48),
+                    ("name", i18n.tr('fram.region'), 330), ("conf", i18n.tr('fram.confidence'), 58),
+                    ("cur", i18n.tr('fram.value_preview_double_click_to_edit_the_range_pen'), 560)), 20)
             tree_box.pack(fill="both", expand=True)
             # 数值列不参与自动收缩，窗口变窄时由横向滚动条保证完整显示。
             self.fram_tree.column("cur", stretch=False)
@@ -2241,10 +2328,10 @@ def launch_gui(verbose: bool = False):
             try:
                 return int(s.strip(), 16)
             except ValueError:
-                raise ValueError(f"{name} 不是合法十六进制: {s!r}")
+                raise ValueError(i18n.tr('fram.0_is_not_valid_hexadecimal_1').format(name, repr(s)))
 
         def do_reg_read(self):
-            try: addr = self._pv(self.ent_addr.get(), "地址")
+            try: addr = self._pv(self.ent_addr.get(), i18n.tr('common.address'))
             except ValueError as e:
                 messagebox.showwarning(APP_TITLE, str(e)); return
             single = self._cfg("fram", "sp_mode", "pair") == "single_byte"
@@ -2257,15 +2344,15 @@ def launch_gui(verbose: bool = False):
         def do_reg_write(self):
             single = self._cfg("fram", "sp_mode", "pair") == "single_byte"
             try:
-                addr = self._pv(self.ent_addr.get(), "地址")
+                addr = self._pv(self.ent_addr.get(), i18n.tr('common.address'))
                 d = bytes.fromhex(self.ent_data.get().replace(" ", ""))
                 if len(d) != (1 if single else 2):
-                    raise ValueError(f"数据必须是 {1 if single else 2} 字节")
+                    raise ValueError(i18n.tr('common.data_must_be_0_bytes').format(1 if single else 2))
             except Exception as e:
-                messagebox.showwarning(APP_TITLE, f"参数错误: {e}"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.parameter_error_0').format(e)); return
             if not self._require_device_identity():
                 return
-            if not messagebox.askyesno(APP_TITLE, f"确认写外部 FRAM 地址 0x{addr:04X} = {d.hex()}？"):
+            if not messagebox.askyesno(APP_TITLE, i18n.tr('common.write_external_fram_address_0x_0_1').format(format(addr, '04X'), d.hex())):
                 return
             def job(cat):
                 if single:
@@ -2276,7 +2363,7 @@ def launch_gui(verbose: bool = False):
             self.bg(job)
 
         def do_tab_read(self):
-            try: addr = self._pv(self.ent_taddr.get(), "表地址")
+            try: addr = self._pv(self.ent_taddr.get(), i18n.tr('common.table_address'))
             except ValueError as e:
                 messagebox.showwarning(APP_TITLE, str(e)); return
             def job(cat):
@@ -2286,16 +2373,16 @@ def launch_gui(verbose: bool = False):
 
         def do_tab_write(self):
             try:
-                addr = self._pv(self.ent_taddr.get(), "表地址")
+                addr = self._pv(self.ent_taddr.get(), i18n.tr('common.table_address'))
                 d = int(self.ent_tdata.get().strip(), 16)
                 if not 0 <= d <= 0xFF:
-                    raise ValueError("数值必须是 0x00–0xFF")
+                    raise ValueError(i18n.tr('common.value_must_be_0x00_0xff'))
             except Exception as e:
-                messagebox.showwarning(APP_TITLE, f"参数错误: {e}"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.parameter_error_0').format(e)); return
             if not self._require_device_identity():
                 return
             if not messagebox.askyesno(APP_TITLE,
-                                       f"确认写设置表 0x{addr:04X} = 0x{d:02X}？可能影响校准。"):
+                                       i18n.tr('common.write_settings_table_0x_0_0x_1_calibration_may_b').format(format(addr, '04X'), format(d, '02X'))):
                 return
             def job(cat):
                 cat.write_fram_byte(addr, d)
@@ -2306,17 +2393,14 @@ def launch_gui(verbose: bool = False):
             start = int(row.get("start_i", 0))
             end = max(start, int(row.get("end_i", start + 1)) - 1)
             name = row.get("purpose") or row.get("name") or "—"
-            values = row.get("values") or "—（未确认）"
+            values = row.get("values") or i18n.tr('fram.unconfirmed')
             evidence = row.get("evidence") or "—"
-            confidence = _CONFIDENCE_CN.get(row.get("confidence"), row.get("confidence") or "未确认")
+            confidence = i18n.tr(_CONFIDENCE_KEYS.get(row.get("confidence"), row.get("confidence") or i18n.tr('power.unconfirmed')))
             head = (f"0x{start:04X}–0x{end:04X}"
                     f"（{row.get('size', end - start + 1)}B）· {name}")
             if addr is not None:
                 head = f"0x{addr:04X} · {head}"
-            return (f"{head}\n"
-                    f"已知可用数值/作用：{values}\n"
-                    f"证据：{evidence}\n"
-                    f"置信：{confidence}")
+            return (i18n.tr('fram.0_known_usable_values_effects_1_evidence_2_confi').format(head, values, evidence, confidence))
 
         def _fram_tree_tip(self, event):
             iid = self.fram_tree.identify_row(event.y)
@@ -2340,18 +2424,17 @@ def launch_gui(verbose: bool = False):
             profile = self._profile_cfg()
             expected = str(profile.get("cat_id", "")).strip().upper()
             detected = str(getattr(self, "detected_device_id", "")).strip().upper()
-            if not detected or detected == "未查询":
-                messagebox.showwarning(APP_TITLE, "请先连接设备并读取 CAT ID，再执行写入。")
+            if not detected:
+                messagebox.showwarning(APP_TITLE, i18n.tr('connect.connect_the_device_and_read_the_cat_id_before_wr'))
                 return False
             if expected:
                 if expected not in detected:
                     messagebox.showerror(APP_TITLE,
-                        f"设备 ID ({detected}) 与当前配置要求 ({expected}) 不匹配，已阻止写入。")
+                        i18n.tr('connect.device_id_0_does_not_match_the_current_profile_r').format(detected, expected))
                     return False
             elif not messagebox.askyesno(
                     APP_TITLE,
-                    f"当前机型配置没有已确认的 CAT ID。实测 ID 为 {detected}。\n"
-                    "请自行核对电台型号/固件后，是否继续该写入？"):
+                    i18n.tr('connect.the_current_profile_has_no_confirmed_cat_id_meas').format(detected)):
                 return False
             return True
 
@@ -2361,7 +2444,7 @@ def launch_gui(verbose: bool = False):
             max_addr = FRAM_ADDRESS_MAX
             min_addr = FRAM_ADDRESS_MIN
             if not min_addr <= s <= e <= max_addr:
-                raise ValueError(f"要求 0x{min_addr:04X} <= 起 <= 止 <= 0x{max_addr:04X}")
+                raise ValueError(i18n.tr('fram.require_0x_0_start_end_0x_1').format(format(min_addr, '04X'), format(max_addr, '04X')))
             return s, e
 
         def _reset_fram_data(self):
@@ -2376,7 +2459,7 @@ def launch_gui(verbose: bool = False):
                 return
             end = start + len(data)
             if end > FRAM_ADDRESS_MAX + 1:
-                raise ValueError("数据超出 FRAM 地址范围")
+                raise ValueError(i18n.tr('fram.data_exceeds_the_fram_address_range'))
             self.fram_current[start:end] = data
             self.fram_new[start:end] = data
             self.fram_known[start:end] = b"\x01" * len(data)
@@ -2398,7 +2481,7 @@ def launch_gui(verbose: bool = False):
                 if self.fram_known[a] else "--"
                 for a in range(start, stop))
             if stop < end:
-                text += f"  … 共 {total} 字节"
+                text += i18n.tr('fram.0_bytes_total').format(total)
             return text
 
         def _refresh_region_values(self):
@@ -2429,7 +2512,7 @@ def launch_gui(verbose: bool = False):
         def _edit_selected_fram_region(self):
             sel = self.fram_tree.selection()
             if not sel:
-                messagebox.showinfo(APP_TITLE, "请先在表格中选中一个 FRAM 区域。")
+                messagebox.showinfo(APP_TITLE, i18n.tr('fram.select_a_fram_region_in_the_table_first'))
                 return
             self._open_fram_region_editor(sel[0])
 
@@ -2453,14 +2536,13 @@ def launch_gui(verbose: bool = False):
                 return
             count = end - start + 1
             win = tk.Toplevel(self)
-            win.title(f"编辑 FRAM 区域 0x{start:04X}–0x{end:04X}")
+            win.title(i18n.tr('fram.edit_fram_region_0x_0_0x_1').format(format(start, '04X'), format(end, '04X')))
             win.geometry("860x620")
             win.transient(self)
             win.columnconfigure(0, weight=1)
             win.rowconfigure(1, weight=1)
             ttk.Label(win, padding=(8, 8, 8, 4), wraplength=820, justify="left", text=(
-                f"区域 0x{start:04X}–0x{end:04X}，共 {count} 字节。"
-                "每行格式为“地址: 十六进制字节”；“--”表示未读取并保持原值，“*”表示待写入。"
+                i18n.tr('fram.region_0x_0_0x_1_2_bytes_total_each_line_is_addr').format(format(start, '04X'), format(end, '04X'), count)
             )).grid(row=0, column=0, sticky="ew")
             body = ttk.Frame(win, padding=(8, 0)); body.grid(row=1, column=0, sticky="nsew")
             body.columnconfigure(0, weight=1); body.rowconfigure(0, weight=1)
@@ -2483,20 +2565,20 @@ def launch_gui(verbose: bool = False):
                     if not line:
                         continue
                     if ":" not in line:
-                        raise ValueError(f"第 {lineno} 行缺少“地址:”前缀")
+                        raise ValueError(i18n.tr('fram.line_0_is_missing_the_address_prefix').format(lineno))
                     addr_text, bytes_text = line.split(":", 1)
                     match = _FRAM_ADDR_RE.match(addr_text.strip())
                     if not match:
-                        raise ValueError(f"第 {lineno} 行地址不合法: {addr_text.strip()!r}")
+                        raise ValueError(i18n.tr('fram.line_0_has_an_invalid_address_1').format(lineno, repr(addr_text.strip())))
                     addr = int(match.group(1), 16)
                     for token in bytes_text.replace(",", " ").split():
                         if token in ("--", "??"):
                             addr += 1; continue
                         token = token.rstrip("*")
                         if not _FRAM_BYTE_RE.match(token):
-                            raise ValueError(f"第 {lineno} 行字节不合法: {token!r}")
+                            raise ValueError(i18n.tr('fram.line_0_has_invalid_bytes_1').format(lineno, repr(token)))
                         if not start <= addr <= end:
-                            raise ValueError(f"第 {lineno} 行地址 0x{addr:04X} 超出区域")
+                            raise ValueError(i18n.tr('fram.line_0_address_0x_1_is_outside_the_region').format(lineno, format(addr, '04X')))
                         data[addr] = int(token, 16); addr += 1
                 return data
 
@@ -2515,19 +2597,19 @@ def launch_gui(verbose: bool = False):
                     else:
                         self.fram_dirty.discard(addr)
                 self._refresh_region_values()
-                self.status(f"FRAM 区域 0x{start:04X}–0x{end:04X}：{changed} 字节待写入")
+                self.status(i18n.tr('fram.fram_region_0x_0_0x_1_2_bytes_pending_write').format(format(start, '04X'), format(end, '04X'), changed))
                 win.destroy()
 
             load(self.fram_new, self.fram_known, self.fram_dirty)
             btns = ttk.Frame(win, padding=8); btns.grid(row=2, column=0, sticky="ew")
-            ttk.Button(btns, text="应用到待写缓存", command=apply).pack(side="left")
-            ttk.Button(btns, text="重新载入待写值",
+            ttk.Button(btns, text=i18n.tr('fram.apply_to_pending_buffer'), command=apply).pack(side="left")
+            ttk.Button(btns, text=i18n.tr('fram.reload_pending_values'),
                        command=lambda: load(self.fram_new, self.fram_known, self.fram_dirty)
                        ).pack(side="left", padx=8)
-            ttk.Button(btns, text="载入设备当前值",
+            ttk.Button(btns, text=i18n.tr('fram.load_current_device_values'),
                        command=lambda: load(self.fram_current, self.fram_known, set())
                        ).pack(side="left")
-            ttk.Button(btns, text="取消", command=win.destroy).pack(side="right")
+            ttk.Button(btns, text=i18n.tr('fram.cancel'), command=win.destroy).pack(side="right")
             txt.focus_set()
             win.bind("<Escape>", lambda _e: win.destroy())
 
@@ -2540,7 +2622,7 @@ def launch_gui(verbose: bool = False):
             for r in self.fram_regions:
                 text = f"{r.get('name', '')} {r.get('purpose', '')}".lower()
                 if any(k in text for k in ("reserved", "unused", "unallocated",
-                                           "undocumented", "gap", "保留", "未分配", "未使用")):
+                                           "undocumented", "gap", i18n.tr('fram.reserved'), i18n.tr('fram.unallocated'), i18n.tr('fram.unused'))):
                     reserved.append((int(r["start_i"]), int(r["end_i"])))
             ranges, cursor = [], FRAM_ADDRESS_MIN
             for start, end in sorted(reserved):
@@ -2555,10 +2637,10 @@ def launch_gui(verbose: bool = False):
             def job(cat):
                 for a, b in ranges:
                     def prog(x, y, a=a, b=b):
-                        self.status(f"读取 FRAM 0x{a:04X}-0x{b:04X}：{x}/{y} …")
+                        self.status(i18n.tr('common.reading_fram_0x_0_0x_1_2_3').format(format(a, '04X'), format(b, '04X'), x, y))
                     data = cat.read_fram(a, b, progress=prog, cancel=self.cancel, strict=True)
                     self.ui(lambda data=data, a=a: self._apply_fram_data(data, a))
-                    self.log(f"FRAM 读取完成: 0x{a:04X}-0x{b:04X} ({len(data)}B)")
+                    self.log(i18n.tr('common.fram_read_complete_0x_0_0x_1_2_b').format(format(a, '04X'), format(b, '04X'), len(data)))
             self.bg(job)
 
         def do_fram_read_range(self):
@@ -2573,18 +2655,16 @@ def launch_gui(verbose: bool = False):
         def do_fram_read_all(self):
             ranges = self._fram_read_ranges()
             skipped = (FRAM_ADDRESS_MAX - FRAM_ADDRESS_MIN + 1) - sum(b - a + 1 for a, b in ranges)
-            note = (f"\n已确认布局：跳过 {skipped:,} B 保留区。" if skipped else "")
+            note = (i18n.tr('common.confirmed_layout_skipping_0_b_of_reserved_area').format(format(skipped, ',')) if skipped else "")
             if not messagebox.askyesno(APP_TITLE,
-                                       f"将读取 FRAM：0x{FRAM_ADDRESS_MIN:04X}–0x{FRAM_ADDRESS_MAX:04X}"
-                                       f"（{FRAM_ADDRESS_MAX-FRAM_ADDRESS_MIN+1:,} 字节）{note}\n\n"
-                                       "读取可能耗时较长，且需要电台持续响应。继续？"):
+                                       i18n.tr('common.will_read_fram_0x_0_0x_1_2_bytes_3_reading_may_t').format(format(FRAM_ADDRESS_MIN, '04X'), format(FRAM_ADDRESS_MAX, '04X'), format(FRAM_ADDRESS_MAX-FRAM_ADDRESS_MIN+1, ','), note)):
                 return
             self._read_fram_ranges(ranges)
 
         def do_fram_write_table(self):
             dirty = sorted(self.fram_dirty)
             if not dirty:
-                messagebox.showwarning(APP_TITLE, "表格中没有修改过的数值"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.no_modified_values_in_the_table')); return
             if not self._require_device_identity():
                 return
             runs = []
@@ -2598,8 +2678,7 @@ def launch_gui(verbose: bool = False):
             runs.append((start, prev))
             if not messagebox.askyesno(
                     APP_TITLE,
-                    f"确认写回 {len(dirty)} 字节（{len(runs)} 个区间）？\n"
-                    "单字节机型写后回读；成对写入以设备 ACK 为准。"):
+                    i18n.tr('common.write_back_0_bytes_1_ranges_single_byte_models_a').format(len(dirty), len(runs))):
                 return
             def job(cat):
                 verify = self._cfg("fram", "sp_mode", "pair") == "single_byte"
@@ -2612,7 +2691,7 @@ def launch_gui(verbose: bool = False):
                     self.fram_dirty.difference_update(dirty)
                     self._refresh_region_values()
                 self.ui(done)
-                self.log(f"FRAM 表格写回完成: {len(dirty)} 字节 / {len(runs)} 区间")
+                self.log(i18n.tr('common.fram_table_write_back_complete_0_bytes_1_ranges').format(len(dirty), len(runs)))
             self.bg(job)
 
         def do_quick_backup(self):
@@ -2620,48 +2699,48 @@ def launch_gui(verbose: bool = False):
                 True,
                 defaultextension=".txt",
                 initialfile="fram_full.txt",
-                filetypes=[("TI-TXT", "*.txt"), ("全部", "*.*")])
+                filetypes=[("TI-TXT", "*.txt"), (i18n.tr('common.all'), "*.*")])
             if not path:
                 return
             def job(cat):
-                def prog(a, b): self.status(f"备份 FRAM {a}/{b} …")
+                def prog(a, b): self.status(i18n.tr('common.backing_up_fram_0_1').format(a, b))
                 start, end = FRAM_ADDRESS_MIN, FRAM_ADDRESS_MAX
                 data = cat.read_fram(start, end, progress=prog, cancel=self.cancel, strict=True)
                 known = bytearray(b"\x01" * len(data))
                 save_bytes(path, pack_fram_ti_txt(known, bytearray(data)).encode("ascii"))
                 self.ui(lambda: self._apply_fram_data(data, start))
-                self.log(f"已完整转储 FRAM [{start:04X}–{end:04X}] ({len(data)}B, TI-TXT) -> {path}")
+                self.log(i18n.tr('common.full_fram_dump_0_1_2_b_ti_txt_3').format(format(start, '04X'), format(end, '04X'), len(data), path))
             self.bg(job)
 
         def do_fram_export(self):
             if not any(self.fram_known):
-                messagebox.showwarning(APP_TITLE, "没有可导出的数据"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.no_data_to_export')); return
             text = pack_fram_ti_txt(self.fram_known, self.fram_new)
             runs = sum(1 for i, flag in enumerate(self.fram_known)
                        if flag and (i == 0 or not self.fram_known[i - 1]))
             path = _system_file(True, defaultextension=".txt",
                                 initialfile="fram_ranges.txt",
-                                filetypes=[("TI-TXT", "*.txt"), ("全部", "*.*")])
+                                filetypes=[("TI-TXT", "*.txt"), (i18n.tr('common.all'), "*.*")])
             if not path:
                 return
             save_bytes(path, text.encode("ascii"))
-            self.log(f"已导出 FRAM: {path}（{runs} 段 / {sum(self.fram_known)}B，TI-TXT）")
+            self.log(i18n.tr('common.fram_exported_0_1_segments_2_b_ti_txt').format(path, runs, sum(self.fram_known)))
 
         def do_fram_import(self):
             path = _system_file(False, filetypes=[("TI-TXT", "*.txt"),
-                                                  ("旧式二进制", "*.bin"), ("全部", "*.*")])
+                                                  (i18n.tr('common.legacy_binary'), "*.bin"), (i18n.tr('common.all'), "*.*")])
             if not path:
                 return
             try:
                 blob = load_bytes(path)
                 if not blob:
-                    raise ValueError("文件为空")
+                    raise ValueError(i18n.tr('common.file_is_empty'))
                 head = blob[len(b"\xef\xbb\xbf"):] if blob.startswith(b"\xef\xbb\xbf") else blob
                 if head.lstrip()[:1] == b"@":
                     runs = parse_fram_ti_txt(blob.decode("utf-8-sig"))
                 else:
                     if len(blob) > FRAM_ADDRESS_MAX + 1:
-                        raise ValueError("文件超出 FRAM 地址范围")
+                        raise ValueError(i18n.tr('common.file_exceeds_the_fram_address_range'))
                     runs = [(FRAM_ADDRESS_MIN, blob)]
                 for addr, data in runs:
                     self._apply_fram_data(data, addr, dirty=True)
@@ -2671,32 +2750,33 @@ def launch_gui(verbose: bool = False):
                 self.ent_fram_s.insert(0, f"{first:04X}")
                 self.ent_fram_e.delete(0, "end")
                 self.ent_fram_e.insert(0, f"{last:04X}")
-                self.log(f"已导入 {path}（{len(runs)} 段 / {sum(len(d) for _, d in runs)}B）")
+                self.log(i18n.tr('common.imported_0_1_segments_2_b').format(path, len(runs), sum(len(d) for _, d in runs)))
             except Exception as ex:
-                messagebox.showerror(APP_TITLE, f"导入失败: {ex}")
+                messagebox.showerror(APP_TITLE, i18n.tr('common.import_failed_0').format(ex))
 
         def _tab_service(self):
             f = ttk.Frame(self.nb, padding=10)
-            self.nb.add(f, text="服务菜单")
+            f._i18n_tab = "tab.service"
+            self.nb.add(f, text=i18n.tr("tab.service"))
 
             top = ttk.Frame(f); top.pack(fill="x", pady=3)
-            self.btn_sm_read_all = self._btn(top, "读取整表 (SPR)", self.do_sm_read_all)
-            self.btn_sm_spard = self._btn(top, "SPARD 整表", self.do_sm_spard)
-            self.btn_sm_read_sel = self._btn(top, "读取选中项", self.do_sm_read_selected)
-            self.btn_sm_write_sel = self._btn(top, "写入选中项 FRAM 值", self.do_sm_write_selected)
-            self.btn_sm_spn_write = self._btn(top, "SPN 写", self.do_sm_spn_write)
-            self.btn_sm_spn_read = self._btn(top, "SPN 读", self.do_sm_spn_read)
+            self.btn_sm_read_all = self._btn(top, i18n.tr('service.read_full_table_spr'), self.do_sm_read_all)
+            self.btn_sm_spard = self._btn(top, i18n.tr('service.spard_full_table'), self.do_sm_spard)
+            self.btn_sm_read_sel = self._btn(top, i18n.tr('service.read_selected_item'), self.do_sm_read_selected)
+            self.btn_sm_write_sel = self._btn(top, i18n.tr('service.write_selected_item_fram_value'), self.do_sm_write_selected)
+            self.btn_sm_spn_write = self._btn(top, i18n.tr('common.spn_write'), self.do_sm_spn_write)
+            self.btn_sm_spn_read = self._btn(top, i18n.tr('common.spn_read'), self.do_sm_spn_read)
             self.var_sm_spn_save = tk.BooleanVar(value=False)
-            self.chk_sm_spn_save = ttk.Checkbutton(top, text="SPN 写后保存",
+            self.chk_sm_spn_save = ttk.Checkbutton(top, text=i18n.tr('service.save_after_spn_write'),
                                                    variable=self.var_sm_spn_save)
             self.chk_sm_spn_save.pack(side="left", padx=6)
-            self.btn_sm_spaet = self._btn(top, "SPAET 应用特殊项", self.do_sm_spaet)
-            self.btn_sm_spawe = self._btn(top, "SPAWE 写使能", self.do_sm_spawe)
-            self.btn_sm_spacl = self._btn(top, "SPACL 清除", self.do_sm_spacl)
-            self.btn_sm_service = self._btn(top, "服务模式入口", self.do_service_mode)
+            self.btn_sm_spaet = self._btn(top, i18n.tr('service.spaet_apply_special_item'), self.do_sm_spaet)
+            self.btn_sm_spawe = self._btn(top, i18n.tr('service.spawe_write_enable'), self.do_sm_spawe)
+            self.btn_sm_spacl = self._btn(top, i18n.tr('service.spacl_clear'), self.do_sm_spacl)
+            self.btn_sm_service = self._btn(top, i18n.tr('service.service_mode_entry'), self.do_service_mode)
 
             info = ttk.Frame(f); info.pack(fill="x", pady=(2, 3))
-            ttk.Label(info, text="服务菜单表:").pack(side="left", padx=(3, 4))
+            ttk.Label(info, text=i18n.tr('service.service_menu_table')).pack(side="left", padx=(3, 4))
             self.cmb_sm_variant = ttk.Combobox(info, width=26, state="readonly")
             self.cmb_sm_variant.pack(side="left")
             self.cmb_sm_variant.bind("<<ComboboxSelected>>", self.on_sm_variant_change)
@@ -2707,33 +2787,33 @@ def launch_gui(verbose: bool = False):
             # 服务菜单列：序号 / 标签 / 频段 / FRAM 地址 / 当前值 / 新值
             cols = ("n", "label", "band", "item", "cur", "new")
             tree_box, self.sm_tree = self._tree(f, cols, (
-                    ("n", "N", 55), ("label", "标签（固件 ASCII）", 380),
-                    ("band", "频段 MHz", 82), ("item", "FRAM", 90),
-                    ("cur", "当前", 55), ("new", "新值", 55)), 14)
+                    ("n", "N", 55), ("label", i18n.tr('service.label_firmware_ascii'), 380),
+                    ("band", i18n.tr('service.band_mhz'), 82), ("item", "FRAM", 90),
+                    ("cur", i18n.tr('service.current'), 55), ("new", i18n.tr('service.new_value'), 55)), 14)
             tree_box.pack(fill="both", expand=True, pady=3)
             self.sm_tree.bind("<<TreeviewSelect>>", self.on_sm_select)
             self._refresh_service_tree()
 
-            sel = ttk.LabelFrame(f, text="选中项 / 编辑（直接读写 FRAM 0x000A+N）")
+            sel = ttk.LabelFrame(f, text=i18n.tr('service.selected_item_edit_read_write_fram_0x000a_n_dire'))
             sel.pack(fill="x", pady=3)
             r1 = ttk.Frame(sel); r1.pack(fill="x", padx=6, pady=3)
             ttk.Label(r1, text="N:").pack(side="left")
             self.ent_sm_n = ttk.Entry(r1, width=6); self.ent_sm_n.pack(side="left", padx=4)
-            ttk.Label(r1, text="标签:").pack(side="left")
+            ttk.Label(r1, text=i18n.tr('service.label')).pack(side="left")
             self.ent_sm_label = ttk.Entry(r1, width=32); self.ent_sm_label.pack(side="left", padx=4)
-            ttk.Label(r1, text="频段:").pack(side="left")
+            ttk.Label(r1, text=i18n.tr('service.band')).pack(side="left")
             self.ent_sm_band = ttk.Entry(r1, width=8); self.ent_sm_band.pack(side="left", padx=4)
             ttk.Label(r1, text="FRAM:").pack(side="left")
             self.ent_sm_addr = ttk.Entry(r1, width=8); self.ent_sm_addr.pack(side="left", padx=4)
 
             r2 = ttk.Frame(sel); r2.pack(fill="x", padx=6, pady=3)
-            ttk.Label(r2, text="当前值(hex/dec):").pack(side="left")
+            ttk.Label(r2, text=i18n.tr('service.current_value_hex_dec')).pack(side="left")
             self.ent_sm_cur = ttk.Entry(r2, width=10); self.ent_sm_cur.pack(side="left", padx=4)
-            ttk.Label(r2, text="新值(0-255):").pack(side="left")
+            ttk.Label(r2, text=i18n.tr('service.new_value_0_255')).pack(side="left")
             self.ent_sm_new = ttk.Entry(r2, width=10); self.ent_sm_new.pack(side="left", padx=4)
 
             ttk.Label(f, foreground="#a00", justify="left", wraplength=1050,
-                      text="读写走 SPR/SPW，不经过服务模式；SPAWE/SPARD/SPACL/SPAET 仍按服务模式操作。写入前请备份相关 FRAM。"
+                      text=i18n.tr('service.reads_writes_use_spr_spw_without_service_mode_sp')
                       ).pack(anchor="w", pady=4)
 
         def _sm_variants(self):
@@ -2743,7 +2823,7 @@ def launch_gui(verbose: bool = False):
             for item in self._sm_variants():
                 if str(item.get("id")) == str(self.service_variant):
                     return item.get("label", str(item.get("id")))
-            return "默认"
+            return i18n.tr('common.default')
 
         def _refresh_service_tree(self):
             if not hasattr(self, "sm_tree"):
@@ -2770,23 +2850,23 @@ def launch_gui(verbose: bool = False):
             caps = profile.get("capabilities", {}) or {}
             sp = "/".join(name[4:].upper() for name in
                           ("spa_rd", "spa_we", "spa_et", "spa_cl") if caps.get(name))
-            parts = [f"服务菜单 {len(self.service_items)} 项"]
+            parts = [i18n.tr('common.service_menu_0_items').format(len(self.service_items))]
             if self.service_items:
                 first = self.service_items[0].get("item_fram", "—")
                 last = self.service_items[-1].get("item_fram", "—")
-                parts.append(f"地址 FRAM {first}–{last}")
+                parts.append(i18n.tr('common.address_fram_0_1').format(first, last))
             parts.extend([
-                f"设置表 0x{start:04X}–0x{max(start, end):04X}（{length} B）",
-                "读写 SPR/SPW（不经服务模式）",
-                f"SP {sp or '未启用'}",
+                i18n.tr('common.settings_table_0x_0_0x_1_2_b').format(format(start, '04X'), format(max(start, end), '04X'), length),
+                i18n.tr('common.read_write_spr_spw_without_service_mode'),
+                f"SP {sp or i18n.tr('common.not_enabled')}",
             ])
             if menu.get("variants"):
-                parts.append(f"表 {self._sm_variant_label()}")
+                parts.append(i18n.tr('common.table_0').format(self._sm_variant_label()))
             mode = profile.get("service_mode") or {}
             if caps.get("service_mode") and profile.get("service_code") and mode.get("enter_value") is not None:
-                parts.append(f"入口 ZZPE{profile['service_code']}{int(mode['enter_value']):02X};")
+                parts.append(i18n.tr('common.entry_zzpe_0_1').format(profile['service_code'], format(int(mode['enter_value']), '02X')))
             else:
-                parts.append("入口 未启用")
+                parts.append(i18n.tr('common.entry_not_enabled'))
             self.var_sm_model.set(" · ".join(parts))
 
         def on_sm_variant_change(self, _event=None):
@@ -2803,7 +2883,7 @@ def launch_gui(verbose: bool = False):
             self.cal_table = b""
             self._refresh_service_tree()
             self._update_sm_info()
-            self.log(f"服务菜单表切换: {variant.get('label')} · {len(self.service_items)} 项")
+            self.log(i18n.tr('common.service_menu_table_switched_0_1_items').format(variant.get('label'), len(self.service_items)))
 
         def on_sm_select(self, _event=None):
             sel = self.sm_tree.selection()
@@ -2828,13 +2908,13 @@ def launch_gui(verbose: bool = False):
         def _sm_parse_index(self, text: str) -> int:
             t = text.strip()
             if not t:
-                raise ValueError("请输入服务菜单项目 N（十进制或 0x 十六进制）")
+                raise ValueError(i18n.tr('common.enter_service_menu_item_n_decimal_or_0x_hex'))
             return int(t, 0) if t.lower().startswith("0x") else int(t, 10)
 
         def _sm_parse_value(self, text: str) -> int:
             t = text.strip().lower()
             if not t:
-                raise ValueError("值不能为空；请输入 0–255、0xNN 或 NNh")
+                raise ValueError(i18n.tr('common.value_must_not_be_empty_enter_0_255_0xnn_or_nnh'))
             if t.startswith("0x"):
                 v = int(t, 16)
             elif t.endswith("h"):
@@ -2846,7 +2926,7 @@ def launch_gui(verbose: bool = False):
                     # 树里显示的是 "0A"/"7F" 这类裸 hex；无字母时仍按十进制。
                     v = int(t, 16)
             if not 0 <= v <= 0xFF:
-                raise ValueError("值必须 0–255")
+                raise ValueError(i18n.tr('common.value_must_be_0_255'))
             return v
 
         def _sm_refresh_row(self, n: int, value: int | None = None):
@@ -2871,15 +2951,15 @@ def launch_gui(verbose: bool = False):
                 idx = it["item_addr"] - int(self._cfg("settings_table", "start_addr", 0) or 0)
                 if 0 <= idx < len(tb):
                     self._sm_refresh_row(it["n"], tb[idx])
-            self.log(f"服务菜单表已更新: {len(tb)}B / {len(self.service_items)} 项")
+            self.log(i18n.tr('common.service_menu_table_updated_0_b_1_items').format(len(tb), len(self.service_items)))
 
         def do_sm_read_all(self):
             start = self._cfg("settings_table", "start_addr")
             end = self._cfg("settings_table", "end_addr")
             if start is None or end is None:
-                messagebox.showwarning(APP_TITLE, "当前机型未配置服务表 FRAM 范围"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.no_service_table_fram_range_configured_for_this_')); return
             def job(cat):
-                def prog(a, b): self.status(f"读取服务菜单表 {a}/{b} …")
+                def prog(a, b): self.status(i18n.tr('common.reading_service_menu_table_0_1').format(a, b))
                 tb = cat.read_fram(int(start), int(end), progress=prog,
                                    cancel=self.cancel, strict=True)
                 self._sm_render_table(tb)
@@ -2889,7 +2969,7 @@ def launch_gui(verbose: bool = False):
             def job(cat):
                 tb = cat.spa_table()
                 self._sm_render_table(tb)
-                self.log("SPARD 整表读取成功（配置长度）")
+                self.log(i18n.tr('common.spard_full_table_read_succeeded_configured_lengt'))
             self.bg(job)
 
         def do_sm_read_selected(self):
@@ -2897,7 +2977,7 @@ def launch_gui(verbose: bool = False):
                 n = self._sm_parse_index(self.ent_sm_n.get())
                 it = next(x for x in self.service_items if x["n"] == n)
             except Exception:
-                messagebox.showwarning(APP_TITLE, "请先选择一个有效的服务菜单项"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.select_a_valid_service_menu_item_first')); return
             def job(cat):
                 value = cat.read_fram_byte(it["item_addr"])
                 def show():
@@ -2910,7 +2990,7 @@ def launch_gui(verbose: bool = False):
                     self.cal_table = self.cal_table[:idx] + bytes([value]) + self.cal_table[idx + 1:]
                 self.ui(show)
                 self._sm_refresh_row(n, value)
-                self.log(f"服务菜单 N={n:03d} FRAM 0x{it['item_addr']:04X} 读取: {value:02X}")
+                self.log(i18n.tr('common.service_menu_n_0_fram_0x_1_read_2').format(format(n, '03d'), format(it['item_addr'], '04X'), format(value, '02X')))
             self.bg(job)
 
         def do_sm_write_selected(self):
@@ -2919,14 +2999,12 @@ def launch_gui(verbose: bool = False):
                 it = next(x for x in self.service_items if x["n"] == n)
                 v = self._sm_parse_value(self.ent_sm_new.get())
             except Exception as e:
-                messagebox.showwarning(APP_TITLE, f"参数错误: {e}"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.parameter_error_0').format(e)); return
             if not self._require_device_identity():
                 return
             if not messagebox.askyesno(
                     APP_TITLE,
-                    f"确认写服务菜单 N={n:03d}（{it.get('label', '')}）？\n"
-                    f"FRAM 0x{it['item_addr']:04X} = 0x{v:02X}\n"
-                    "这会直接修改 FRAM 中的服务项。继续？"):
+                    i18n.tr('common.write_service_menu_n_0_1_fram_0x_2_0x_3_this_dir').format(format(n, '03d'), it.get('label', ''), format(it['item_addr'], '04X'), format(v, '02X'))):
                 return
             def job(cat):
                 cat.write_fram_byte(it["item_addr"], v)
@@ -2934,7 +3012,7 @@ def launch_gui(verbose: bool = False):
                 if 0 <= idx < len(self.cal_table):
                     self.cal_table = self.cal_table[:idx] + bytes([v]) + self.cal_table[idx + 1:]
                 self._sm_refresh_row(n, v)
-                self.log(f"服务菜单 N={n:03d} FRAM 0x{it['item_addr']:04X} 已写 0x{v:02X}")
+                self.log(i18n.tr('common.service_menu_n_0_fram_0x_1_wrote_0x_2').format(format(n, '03d'), format(it['item_addr'], '04X'), format(v, '02X')))
             self.bg(job)
 
         def _spn_cfg(self):
@@ -2944,31 +3022,30 @@ def launch_gui(verbose: bool = False):
             cfg = self._spn_cfg()
             fmt = str(cfg.get("format", ""))
             if not fmt:
-                messagebox.showwarning(APP_TITLE, "当前机型未配置 SPN"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.spn_is_not_configured_for_this_model')); return
             try:
                 n = self._sm_parse_index(self.ent_sm_n.get())
                 if not 0 <= n < len(self.service_items):
                     raise ValueError
             except Exception:
-                messagebox.showwarning(APP_TITLE, "SPN 项目号超出当前服务菜单范围"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.spn_item_number_is_outside_the_current_service_m')); return
             if fmt in ("h8", "h8_sentinel"):
                 def job(cat):
                     r = cat.spn_write(n)
-                    self.log(f"SPN 项目号 N={n:03d}: {hexs_ascii(r) if r else '无回包'}")
+                    self.log(i18n.tr('common.spn_item_n_0_1').format(format(n, '03d'), hexs_ascii(r) if r else i18n.tr('common.no_response')))
                 self.bg(job)
                 return
             try:
                 v = self._sm_parse_value(self.ent_sm_new.get())
             except Exception as e:
-                messagebox.showwarning(APP_TITLE, f"参数错误: {e}"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.parameter_error_0').format(e)); return
             if not self._require_device_identity():
                 return
             base = int(cfg.get("index_base", 0) or 0)
             save = bool(self.var_sm_spn_save.get()) and bool(cfg.get("save_rw"))
             if not messagebox.askyesno(
                     APP_TITLE,
-                    f"确认 SPN 写索引 {n + base}（N={n:03d}）= 0x{v:02X}"
-                    f"{'，并保存' if save else ''}？"):
+                    i18n.tr('common.write_spn_index_0_n_1_0x_2_3').format(n + base, format(n, '03d'), format(v, '02X'), i18n.tr('common.and_save') if save else '')):
                 return
             def job(cat):
                 cat.spn_write(n, v, save=save)
@@ -2980,21 +3057,20 @@ def launch_gui(verbose: bool = False):
                         self.cal_table = (
                             self.cal_table[:idx] + bytes([v]) + self.cal_table[idx + 1:])
                 self._sm_refresh_row(n, v)
-                self.log(f"SPN 索引 {n + base} 已写 0x{v:02X}"
-                         f"{'（已请求保存）' if save else ''}")
+                self.log(i18n.tr('common.spn_index_0_wrote_0x_1_2').format(n + base, format(v, '02X'), i18n.tr('common.save_requested') if save else ''))
             self.bg(job)
 
         def do_sm_spn_read(self):
             cfg = self._spn_cfg()
             fmt = str(cfg.get("format", ""))
             if not fmt or not cfg.get("read"):
-                messagebox.showwarning(APP_TITLE, "当前机型未启用 SPN 读"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.spn_read_is_not_enabled_for_this_model')); return
             try:
                 n = self._sm_parse_index(self.ent_sm_n.get())
                 if not 0 <= n < len(self.service_items):
                     raise ValueError
             except Exception:
-                messagebox.showwarning(APP_TITLE, "SPN 项目号超出当前服务菜单范围"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.spn_item_number_is_outside_the_current_service_m')); return
             base = int(cfg.get("index_base", 0) or 0)
             def job(cat):
                 if fmt in ("h8", "h8_sentinel"):
@@ -3002,7 +3078,7 @@ def launch_gui(verbose: bool = False):
                     cur = (r[3] << 8) | r[4] if len(r) >= 5 else 0
                     self.ui(lambda: (self.ent_sm_n.delete(0, "end"),
                                      self.ent_sm_n.insert(0, str(cur))))
-                    self.log(f"SPN 当前项目号 N={cur:03d}")
+                    self.log(i18n.tr('common.spn_current_item_n_0').format(format(cur, '03d')))
                 else:
                     r = cat.spn_read(n)
                     value = r[3] if len(r) >= 4 else 0
@@ -3021,38 +3097,38 @@ def launch_gui(verbose: bool = False):
                                 self.cal_table[:idx] + bytes([value])
                                 + self.cal_table[idx + 1:])
                     self._sm_refresh_row(n, value)
-                    self.log(f"SPN 索引 {n + base} 读值 0x{value:02X}")
+                    self.log(i18n.tr('common.spn_index_0_read_value_0x_1').format(n + base, format(value, '02X')))
             self.bg(job)
 
         def do_sm_spaet(self):
-            if not messagebox.askyesno(APP_TITLE, "确认发送 SPAET？会触发设置表应用逻辑。"):
+            if not messagebox.askyesno(APP_TITLE, i18n.tr('common.send_spaet_this_triggers_settings_table_applicat')):
                 return
             def job(cat):
                 r = cat.spa_et()
-                self.log(f"SPAET: {hexs_ascii(r) if r else '无回包'}")
+                self.log(f"SPAET: {hexs_ascii(r) if r else i18n.tr('common.no_response')}")
             self.bg(job)
 
         def do_sm_spawe(self):
             def job(cat):
                 r = cat.spa_we()
-                self.log(f"SPAWE: {hexs_ascii(r) if r else '无回包'}")
+                self.log(f"SPAWE: {hexs_ascii(r) if r else i18n.tr('common.no_response')}")
             self.bg(job)
 
         def do_sm_spacl(self):
             if not self._require_device_identity():
                 return
-            if not messagebox.askyesno(APP_TITLE, "SPACL 会清除设置表（破坏性）。继续？"):
+            if not messagebox.askyesno(APP_TITLE, i18n.tr('common.spacl_clears_the_settings_table_destructive_cont')):
                 return
             def job(cat):
                 r = cat.spa_cl()
-                self._q_show_quick("SPACL", hexs_ascii(r) if r else "无回包")
+                self._q_show_quick("SPACL", hexs_ascii(r) if r else i18n.tr('common.no_response'))
             self.bg(job)
 
         def _pe_addr_text(self):
             pe_start = self._cfg("pe_calibration", "address_start")
             pe_end = self._cfg("pe_calibration", "address_end")
             if pe_start is None or pe_end is None:
-                return "地址未配置"
+                return i18n.tr('pe.address_not_configured')
             text = f"RAM 0x{int(pe_start):04X}–0x{int(pe_end):04X}"
             fram_map = self._cfg("pe_calibration", "fram_map", {}) or {}
             addrs = [int(v) for v in fram_map.values()]
@@ -3081,34 +3157,34 @@ def launch_gui(verbose: bool = False):
         # ---------------- Tab: PE 参数均衡 ----------------
         def _tab_pe(self):
             f = ttk.Frame(self.nb, padding=10)
-            self.nb.add(f, text="PE 参数均衡")
+            f._i18n_tab = "tab.pe"
+            self.nb.add(f, text=i18n.tr("tab.pe"))
 
             top = ttk.Frame(f); top.pack(fill="x", pady=3)
-            ttk.Button(top, text="读取全部 PE", command=self.do_pe_read_all2).pack(side="left", padx=3)
-            ttk.Button(top, text="读取选中", command=self.do_pe_read_one).pack(side="left", padx=3)
-            ttk.Button(top, text="写入选中", command=self.do_pe_write_one).pack(side="left", padx=3)
+            ttk.Button(top, text=i18n.tr('pe.read_all_pe'), command=self.do_pe_read_all2).pack(side="left", padx=3)
+            ttk.Button(top, text=i18n.tr('pe.read_selected'), command=self.do_pe_read_one).pack(side="left", padx=3)
+            ttk.Button(top, text=i18n.tr('pe.write_selected'), command=self.do_pe_write_one).pack(side="left", padx=3)
 
             cols = ("sel", "desc", "resp", "cur")
             tree_box, self.pe_tree = self._tree(f, cols, (
-                    ("sel", "选择子", 70), ("desc", "说明", 300),
-                    ("resp", "原始回包", 330), ("cur", "当前值", 100)), 13)
+                    ("sel", i18n.tr('pe.selector'), 70), ("desc", i18n.tr('pe.description'), 300),
+                    ("resp", i18n.tr('pe.raw_response'), 330), ("cur", i18n.tr('pe.current_value'), 100)), 13)
             tree_box.pack(fill="both", expand=True, pady=3)
             self.pe_tree.bind("<<TreeviewSelect>>", self.on_pe_select)
             self._fill_pe_tree()
 
-            box = ttk.LabelFrame(f, text="PE 写入（格式：PE<选择子><3 字符值>；+05 / -03 / 010）")
+            box = ttk.LabelFrame(f, text=i18n.tr('pe.pe_write_format_pe_selector_3_char_value_05_03_0'))
             box.pack(fill="x", pady=3)
             r = ttk.Frame(box); r.pack(fill="x", padx=6, pady=4)
-            ttk.Label(r, text="选择子:").pack(side="left")
+            ttk.Label(r, text=i18n.tr('pe.selector_2')).pack(side="left")
             self.ent_pe_sel = ttk.Entry(r, width=6); self.ent_pe_sel.pack(side="left", padx=4)
-            ttk.Label(r, text="值(3 字符):").pack(side="left")
+            ttk.Label(r, text=i18n.tr('pe.value_3_chars')).pack(side="left")
             self.ent_pe_val = ttk.Entry(r, width=8); self.ent_pe_val.pack(side="left", padx=4)
-            ttk.Label(r, text="当前回包:").pack(side="left")
+            ttk.Label(r, text=i18n.tr('pe.current_response')).pack(side="left")
             self.ent_pe_cur2 = ttk.Entry(r, width=34); self.ent_pe_cur2.pack(side="left", padx=4)
 
             self.var_pe_note = tk.StringVar(value=(
-                f"PE 参数地址：{self._pe_addr_text()}\n"
-                "PE 写会直接改参数均衡并立即写 FRAM；请先备份当前机型相关 FRAM 区域。"))
+                i18n.tr('common.pe_parameter_address_0_a_pe_write_directly_chang').format(self._pe_addr_text())))
             ttk.Label(f, textvariable=self.var_pe_note, foreground="#a00",
                       justify="left", wraplength=1050).pack(anchor="w", pady=4)
 
@@ -3116,9 +3192,9 @@ def launch_gui(verbose: bool = False):
             s0, s1, m = sel[0], sel[1], sel[2]
             groups = self._cfg("pe_calibration", "group_labels", None) or {
                 "0": "EQ", "2": "P-EQ"}
-            group = groups.get(s0, f"组{s0}")
+            group = groups.get(s0, i18n.tr('pe.group_0').format(s0))
             band = {"0": "1", "1": "2", "2": "3"}.get(s1, s1)
-            kind = {"0": "FREQ", "1": "LEVEL", "2": "BWTH"}.get(m, f"模式{m}")
+            kind = {"0": "FREQ", "1": "LEVEL", "2": "BWTH"}.get(m, i18n.tr('pe.mode_0').format(m))
             text = f"{group}{band} {kind}"
             fram_map = self._cfg("pe_calibration", "fram_map", {}) or {}
             addr = fram_map.get(sel)
@@ -3157,7 +3233,7 @@ def launch_gui(verbose: bool = False):
 
         def do_pe_read_all2(self):
             if not self._cap("pe_calibration"):
-                messagebox.showwarning(APP_TITLE, "当前机型配置未启用 PE 参数均衡操作。")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.pe_parametric_equalization_is_not_enabled_in_thi'))
                 return
             def job(cat):
                 ok = 0
@@ -3170,7 +3246,7 @@ def launch_gui(verbose: bool = False):
                             try:
                                 r = cat.pe_read(int(s0), int(s1), int(m))
                             except CatError as e:
-                                self._pe_fill_row(sel, f"错误: {e}")
+                                self._pe_fill_row(sel, i18n.tr('common.error_0').format(e))
                                 continue
                             if r is None:
                                 self._pe_fill_row(sel, "?;")
@@ -3178,17 +3254,17 @@ def launch_gui(verbose: bool = False):
                                 ok += 1
                                 self._pe_fill_row(sel, r.decode("latin-1", "replace")
                                                   + "  " + hexs_ascii(r))
-                self.log(f"PE 读取完成: 有效 {ok}/{total}")
+                self.log(i18n.tr('common.pe_read_complete_valid_0_1').format(ok, total))
             self.bg(job)
 
         def do_pe_read_one(self):
             if not self._cap("pe_calibration"):
-                messagebox.showwarning(APP_TITLE, "当前机型配置未启用 PE 参数均衡操作。")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.pe_parametric_equalization_is_not_enabled_in_thi'))
                 return
             sel = self.ent_pe_sel.get().strip()
             positions = self._pe_positions()
             if len(sel) != 3 or any(c not in positions[i] for i, c in enumerate(sel)):
-                messagebox.showwarning(APP_TITLE, "选择子不符合当前机型配置"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.selector_does_not_match_the_current_model_profil')); return
             def job(cat):
                 r = cat.pe_read(int(sel[0]), int(sel[1]), int(sel[2]))
                 text = "?;" if r is None else r.decode("latin-1", "replace") + "  " + hexs_ascii(r)
@@ -3201,30 +3277,31 @@ def launch_gui(verbose: bool = False):
 
         def do_pe_write_one(self):
             if not self._cap("pe_calibration"):
-                messagebox.showwarning(APP_TITLE, "当前机型配置未启用 PE 参数均衡写入。")
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.pe_parametric_equalization_writing_is_not_enable'))
                 return
             sel = self.ent_pe_sel.get().strip()
             val = self.ent_pe_val.get().strip().upper()
             positions = self._pe_positions()
             if len(sel) != 3 or any(c not in positions[i] for i, c in enumerate(sel)):
-                messagebox.showwarning(APP_TITLE, "选择子不符合当前机型配置"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.selector_does_not_match_the_current_model_profil')); return
             signed = len(val) == 3 and val[0] in "+-" and all("0" <= c <= "9" for c in val[1:])
             unsigned = len(val) == 3 and all("0" <= c <= "9" for c in val)
             if not (signed or unsigned):
-                messagebox.showwarning(APP_TITLE, "值必须为 +XX、-XX 或 XXX（3 位十进制）"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.value_must_be_xx_xx_or_xxx_3_decimal_digits')); return
             payload = sel + val
             if not self._require_device_identity(): return
-            if not messagebox.askyesno(APP_TITLE, f"确认发送 PE{payload}; ？会写参数均衡并立即写 FRAM。"):
+            if not messagebox.askyesno(APP_TITLE, i18n.tr('common.send_pe_0_this_writes_parametric_equalization_an').format(payload)):
                 return
             def job(cat):
                 r = cat.pe_write_raw(payload)
-                self.log(f"PE{payload}: {hexs_ascii(r) if r else '无回包'}")
+                self.log(f"PE{payload}: {hexs_ascii(r) if r else i18n.tr('common.no_response')}")
             self.bg(job)
 
         # ---------------- Tab: 备份 ----------------
         def _tab_backup(self):
             f = ttk.Frame(self.nb, padding=10)
-            self.nb.add(f, text="备份与恢复")
+            f._i18n_tab = "tab.backup"
+            self.nb.add(f, text=i18n.tr("tab.backup"))
 
             g = ttk.Frame(f); g.pack(fill="x", pady=6)
             self.bk = {}
@@ -3234,22 +3311,22 @@ def launch_gui(verbose: bool = False):
                 cb = ttk.Checkbutton(g, text=text, variable=v)
                 cb.grid(row=row, column=col, sticky="w", padx=6)
                 if key in BACKUP_ITEM_TIPS:
-                    ToolTip(cb, BACKUP_ITEM_TIPS[key])
+                    ToolTip(cb, lambda tip_key=BACKUP_ITEM_TIPS[key]: i18n.tr(tip_key))
                 self.bk[key] = v
                 self.bk_widgets[key] = cb
-            ck("ve", "VE 版本", 0, 0, bool(self._profile_cfg().get("ve_magic")))
-            ck("fd", "FD 通道", 0, 1, bool(self._cap("fd_read")))
-            ck("kt", "KT 状态", 0, 2, bool(self._cap("kt_read")))
-            ck("pe", "PE 参数均衡", 0, 3, bool(self._cap("pe_calibration")))
-            ck("table", f"设置/校准表({self._cfg('settings_table', 'length') or '未配置'}B)", 1, 0, bool(self._cap("fram_raw_access")))
-            ck("spard", "SPARD 原始(需服务模式)", 1, 1, False)
-            ck("e0", f"E0 ({self._cfg('dumps', 'e0_length') or '未配置'}B)", 1, 2, bool(self._cfg("dumps", "e0_length")))
-            ck("e8", f"E8 ({self._cfg('dumps', 'e8_length') or '未配置'}B)", 1, 3, bool(self._cfg("dumps", "e8_length")))
-            ck("jp", "JP 寄存器", 2, 0, bool(self._profile_cfg().get("service_code")))
-            ck("mem", "外部 FRAM（JSON mem）", 2, 1, bool(self._cap("fram_full_read")))
+            ck("ve", i18n.tr('backup.ve_version'), 0, 0, bool(self._profile_cfg().get("ve_magic")))
+            ck("fd", i18n.tr('backup.fd_channels'), 0, 1, bool(self._cap("fd_read")))
+            ck("kt", i18n.tr('backup.kt_status'), 0, 2, bool(self._cap("kt_read")))
+            ck("pe", i18n.tr('backup.pe_parametric_equalization'), 0, 3, bool(self._cap("pe_calibration")))
+            ck("table", i18n.tr('common.settings_calibration_table_0_b').format(self._cfg('settings_table', 'length') or i18n.tr('misc.not_configured')), 1, 0, bool(self._cap("fram_raw_access")))
+            ck("spard", i18n.tr('backup.spard_raw_service_mode_required'), 1, 1, False)
+            ck("e0", f"E0 ({self._cfg('dumps', 'e0_length') or i18n.tr('misc.not_configured')}B)", 1, 2, bool(self._cfg("dumps", "e0_length")))
+            ck("e8", f"E8 ({self._cfg('dumps', 'e8_length') or i18n.tr('misc.not_configured')}B)", 1, 3, bool(self._cfg("dumps", "e8_length")))
+            ck("jp", i18n.tr('backup.jp_registers'), 2, 0, bool(self._profile_cfg().get("service_code")))
+            ck("mem", i18n.tr('backup.external_fram_json_mem'), 2, 1, bool(self._cap("fram_full_read")))
 
             rng = ttk.Frame(f); rng.pack(fill="x", pady=(0, 4))
-            ttk.Label(rng, text="外部 FRAM 读取范围:").pack(side="left")
+            ttk.Label(rng, text=i18n.tr('backup.external_fram_read_range')).pack(side="left")
             self.ent_mem_s = ttk.Entry(rng, width=8)
             self.ent_mem_s.insert(0, f"{FRAM_ADDRESS_MIN:04X}")
             self.ent_mem_s.pack(side="left", padx=4)
@@ -3257,14 +3334,14 @@ def launch_gui(verbose: bool = False):
             self.ent_mem_e = ttk.Entry(rng, width=8)
             self.ent_mem_e.insert(0, f"{FRAM_ADDRESS_MAX:04X}")
             self.ent_mem_e.pack(side="left", padx=4)
-            ttk.Label(rng, text="（读取耗时取决于地址范围与波特率）",
+            ttk.Label(rng, text=i18n.tr('backup.read_time_depends_on_the_address_range_and_baud_'),
                       foreground="#a60").pack(side="left", padx=8)
 
             btns = ttk.Frame(f); btns.pack(fill="x", pady=6)
-            ttk.Button(btns, text="① 备份所选项目 → JSON", command=self.do_backup).pack(side="left", padx=4)
-            ttk.Button(btns, text="② 载入备份并预览", command=self.do_backup_load).pack(side="left", padx=4)
-            self.btn_restore_table = self._btn(btns, "③ 恢复设置表(危险)", self.do_restore_table)
-            self.btn_restore_fram = self._btn(btns, "④ 恢复外部 FRAM(极危险)", self.do_restore_fram)
+            ttk.Button(btns, text=i18n.tr('backup.back_up_selected_items_json'), command=self.do_backup).pack(side="left", padx=4)
+            ttk.Button(btns, text=i18n.tr('backup.load_backup_and_preview'), command=self.do_backup_load).pack(side="left", padx=4)
+            self.btn_restore_table = self._btn(btns, i18n.tr('backup.restore_settings_table_dangerous'), self.do_restore_table)
+            self.btn_restore_fram = self._btn(btns, i18n.tr('backup.restore_external_fram_extremely_dangerous'), self.do_restore_fram)
 
 
         def do_backup(self):
@@ -3279,7 +3356,7 @@ def launch_gui(verbose: bool = False):
                 opts["mem_start"] = int(self.ent_mem_s.get().strip(), 16)
                 opts["mem_end"] = int(self.ent_mem_e.get().strip(), 16)
             except ValueError:
-                messagebox.showwarning(APP_TITLE, "外部 FRAM 范围需为十六进制"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.external_fram_range_must_be_hexadecimal')); return
 
             def job(cat):
                 def prog(i, n, msg, *a):
@@ -3290,27 +3367,30 @@ def launch_gui(verbose: bool = False):
                 self.last_backup = obj
                 self._show_backup(obj)
                 if obj.get("complete", False):
-                    self.log(f"备份完成且无错误: {path}")
+                    self.log(i18n.tr('common.backup_complete_with_no_errors_0').format(path))
                 else:
-                    self.log(f"备份不完整：{len(obj.get('errors', []))} 项错误；请查看结果后不要当作完整备份: {path}")
+                    self.log(i18n.tr('common.incomplete_backup_0_errors_review_the_result_and').format(len(obj.get('errors', [])), path))
             self.bg(job)
 
         def _show_backup(self, obj):
             d = obj.get("data", {})
             lines = [
-                f"备份机型: {json.dumps(obj.get('model', {}), ensure_ascii=False)}",
-                f"传输: {json.dumps(obj.get('transport', {}), ensure_ascii=False)}",
-                f"created: {obj.get('created')}  complete: {obj.get('complete', 'legacy')}",
-                f"scope: {obj.get('scope', 'legacy')}  sections: {', '.join(obj.get('sections', []))}",
+                i18n.tr('backup.backup_model_0').format(json.dumps(obj.get('model', {}), ensure_ascii=False)),
+                i18n.tr('backup.transport_0').format(json.dumps(obj.get('transport', {}), ensure_ascii=False)),
+                i18n.tr("backup.created_complete").format(
+                    obj.get('created'), i18n.tr('backup.legacy') if obj.get('complete') == 'legacy' else obj.get('complete')),
+                i18n.tr("backup.scope_sections").format(
+                    i18n.tr('backup.legacy') if obj.get('scope') == 'legacy' else obj.get('scope'),
+                    ', '.join(obj.get('sections', []))),
             ]
-            lines += [f"ERROR: {e}" for e in obj.get("errors", [])]
+            lines += [i18n.tr("backup.error_0").format(e) for e in obj.get("errors", [])]
             for k, v in d.items():
                 if isinstance(v, dict) and "hex" in v:
-                    lines.append(f"{k}: {v.get('bytes', v.get('len', len(v['hex']) // 2))} 字节")
+                    lines.append(i18n.tr('backup.0_1_bytes').format(k, v.get('bytes', v.get('len', len(v['hex']) // 2))))
                 elif isinstance(v, dict) and "raw_hex" in v:
                     lines.append(f"{k}: {v['raw_hex']}")
                 elif isinstance(v, dict) and "error" in v:
-                    lines.append(f"{k}: 错误 {v['error']}")
+                    lines.append(i18n.tr('backup.0_error_1').format(k, v['error']))
                 else:
                     lines.append(f"{k}: {type(v).__name__}")
             self._out("\n".join(lines))
@@ -3322,7 +3402,7 @@ def launch_gui(verbose: bool = False):
             current = (self._profile_cfg() or {}).get("id")
             if not saved or not current or saved != current:
                 messagebox.showerror(APP_TITLE,
-                                     f"备份机型 ({saved or '未知'}) 与当前配置 ({current or '未选择'}) 不匹配，禁止恢复。")
+                                     i18n.tr('backup.backup_model_0_does_not_match_the_current_profil').format(saved or i18n.tr('connect.unknown'), current or i18n.tr('backup.not_selected')))
                 return False
             return True
 
@@ -3333,114 +3413,115 @@ def launch_gui(verbose: bool = False):
             try:
                 obj = load_json(path)
                 if obj.get("format") != BACKUP_FORMAT:
-                    if not messagebox.askyesno(APP_TITLE, "格式标记不匹配，仍要载入？"):
+                    if not messagebox.askyesno(APP_TITLE, i18n.tr('common.format_marker_mismatch_load_anyway')):
                         return
                 saved_model = obj.get("model", {}).get("id")
                 current_model = (self._profile_cfg() or {}).get("id")
                 if saved_model and current_model and saved_model != current_model:
                     messagebox.showwarning(APP_TITLE,
-                                           f"该备份属于 {saved_model}，当前配置为 {current_model}。仅允许查看，不允许恢复。")
+                                           i18n.tr('common.this_backup_belongs_to_0_but_the_current_profile').format(saved_model, current_model))
                 self.last_backup = obj
                 self._show_backup(obj)
                 st = obj.get("data", {}).get("settings_table", {})
                 if "hex" in st:
                     self.cal_table = bytes.fromhex(st["hex"])
-                self.log(f"已载入备份: {path}")
+                self.log(i18n.tr('common.backup_loaded_0').format(path))
             except Exception as e:
-                messagebox.showerror(APP_TITLE, f"载入失败: {e}")
+                messagebox.showerror(APP_TITLE, i18n.tr('common.load_failed_0').format(e))
 
         def do_restore_table(self):
             if not self.last_backup:
-                messagebox.showwarning(APP_TITLE, "请先载入备份文件"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.load_a_backup_file_first')); return
             if not self._backup_model_matches():
                 return
             st = self.last_backup.get("data", {}).get("settings_table", {})
             if "hex" not in st:
-                messagebox.showwarning(APP_TITLE, "备份中没有设置表"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.the_backup_contains_no_settings_table')); return
             try:
                 tb = bytes.fromhex(st["hex"])
             except ValueError as e:
-                messagebox.showerror(APP_TITLE, f"备份设置表 hex 无效: {e}"); return
+                messagebox.showerror(APP_TITLE, i18n.tr('common.backup_settings_table_hex_is_invalid_0').format(e)); return
             if len(tb) != int(self._cfg('settings_table', 'length', 0) or 0):
-                messagebox.showerror(APP_TITLE, f"备份设置表长度 {len(tb)} != {int(self._cfg('settings_table', 'length', 0) or 0)}，拒绝恢复")
+                messagebox.showerror(APP_TITLE, i18n.tr('common.backup_settings_table_length_0_1_restore_refused').format(len(tb), int(self._cfg('settings_table', 'length', 0) or 0)))
                 return
             if not self._require_device_identity():
                 return
             if not messagebox.askyesno(APP_TITLE,
-                                       f"将把备份中的 {self._cfg('settings_table', 'length')} 字节设置表写回设备。\n这会改校准数据，可能导致异常。继续？"):
+                                       i18n.tr('common.the_0_byte_settings_table_from_the_backup_will_b').format(self._cfg('settings_table', 'length'))):
                 return
             def job(cat):
-                def prog(a, b): self.status(f"恢复设置表 {a}/{b} …")
+                def prog(a, b): self.status(i18n.tr('common.restoring_settings_table_0_1').format(a, b))
                 n = restore_table(cat, tb, progress=prog, cancel=self.cancel)
-                self.log(f"设置表恢复完成: {n} 字节，已校验")
+                self.log(i18n.tr('common.settings_table_restore_complete_0_bytes_verified').format(n))
             self.bg(job)
 
         def do_restore_fram(self):
             if not self.last_backup:
-                messagebox.showwarning(APP_TITLE, "请先载入备份文件"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.load_a_backup_file_first')); return
             if not self._backup_model_matches():
                 return
             mm = self.last_backup.get("data", {}).get("mem", {})
             if "hex" not in mm:
-                messagebox.showwarning(APP_TITLE, "备份中没有外部 FRAM 数据"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.the_backup_contains_no_external_fram_data')); return
             try:
                 start = int(mm["start"], 16)
                 mem = bytes.fromhex(mm["hex"])
             except (KeyError, ValueError) as e:
-                messagebox.showerror(APP_TITLE, f"备份 FRAM 数据无效: {e}"); return
+                messagebox.showerror(APP_TITLE, i18n.tr('common.backup_fram_data_is_invalid_0').format(e)); return
             max_addr = FRAM_ADDRESS_MAX
             min_addr = FRAM_ADDRESS_MIN
             if not (min_addr <= start <= max_addr and start + len(mem) - 1 <= max_addr):
-                messagebox.showerror(APP_TITLE, "备份 FRAM 地址/长度超出当前机型范围，拒绝恢复")
+                messagebox.showerror(APP_TITLE, i18n.tr('common.backup_fram_address_length_is_outside_the_curren'))
                 return
             if not self._require_device_identity():
                 return
             if not messagebox.askyesno(APP_TITLE,
-                                       "将把外部 FRAM 数据写回设备！\n写入前务必确认备份内容正确，可能导致无法开机。\n仍要继续？"):
+                                       i18n.tr('common.external_fram_data_will_be_written_back_to_the_d')):
                 return
-            if not messagebox.askyesno(APP_TITLE, "再次确认：写入外部 FRAM？"):
+            if not messagebox.askyesno(APP_TITLE, i18n.tr('common.confirm_again_write_external_fram')):
                 return
             def job(cat):
-                def prog(a, b): self.status(f"恢复外部 FRAM {a}/{b} …")
+                def prog(a, b): self.status(i18n.tr('common.restoring_external_fram_0_1').format(a, b))
                 n = restore_fram(cat, start, mem, progress=prog, cancel=self.cancel)
-                self.log(f"外部 FRAM 恢复完成: {n} 字节")
+                self.log(i18n.tr('common.external_fram_restore_complete_0_bytes').format(n))
             self.bg(job)
 
         # ---------------- Tab: 终端 ----------------
         def _tab_term(self):
             f = ttk.Frame(self.nb, padding=10)
-            self.nb.add(f, text="终端")
+            f._i18n_tab = "tab.terminal"
+            self.nb.add(f, text=i18n.tr("tab.terminal"))
             r1 = ttk.Frame(f); r1.pack(fill="x", pady=3)
-            ttk.Label(r1, text="ASCII 命令:").pack(side="left")
+            ttk.Label(r1, text=i18n.tr('terminal.ascii_command')).pack(side="left")
             self.ent_ascii = ttk.Entry(r1, width=44)
             self.ent_ascii.pack(side="left", padx=4)
-            self.btn_term_ascii = ttk.Button(r1, text="发送", command=self.do_ascii)
+            self.btn_term_ascii = ttk.Button(r1, text=i18n.tr('terminal.send'), command=self.do_ascii)
             self.btn_term_ascii.pack(side="left")
-            ttk.Label(r1, text="(不含结尾 ; )").pack(side="left", padx=4)
+            ttk.Label(r1, text=i18n.tr('terminal.without_trailing')).pack(side="left", padx=4)
 
             r2 = ttk.Frame(f); r2.pack(fill="x", pady=3)
-            ttk.Label(r2, text="原始字节(hex):").pack(side="left")
+            ttk.Label(r2, text=i18n.tr('terminal.raw_bytes_hex')).pack(side="left")
             self.ent_hex = ttk.Entry(r2, width=44)
             self.ent_hex.pack(side="left", padx=4)
-            self.btn_term_hex = ttk.Button(r2, text="发送", command=self.do_hex)
+            self.btn_term_hex = ttk.Button(r2, text=i18n.tr('terminal.send'), command=self.do_hex)
             self.btn_term_hex.pack(side="left")
             self.var_auto_semi = tk.BooleanVar(value=True)
-            ttk.Checkbutton(r2, text="自动补 ';'", variable=self.var_auto_semi).pack(side="left", padx=6)
+            ttk.Checkbutton(r2, text=i18n.tr('terminal.append_automatically'), variable=self.var_auto_semi).pack(side="left", padx=6)
 
             r3 = ttk.Frame(f); r3.pack(fill="x", pady=3)
-            ttk.Label(r3, text="读取:").pack(side="left")
+            ttk.Label(r3, text=i18n.tr('terminal.read')).pack(side="left")
             self.ent_readn = ttk.Entry(r3, width=8); self.ent_readn.insert(0, "256"); self.ent_readn.pack(side="left", padx=4)
-            ttk.Label(r3, text="字节 / 或读到分号").pack(side="left")
-            ttk.Button(r3, text="纯读", command=self.do_pureread).pack(side="left", padx=6)
-            ttk.Button(r3, text="清空记录", command=lambda: self.txt_term.delete("1.0", "end")).pack(side="left")
+            ttk.Label(r3, text=i18n.tr('terminal.bytes_or_until_semicolon')).pack(side="left")
+            ttk.Button(r3, text=i18n.tr('terminal.read_only'), command=self.do_pureread).pack(side="left", padx=6)
+            ttk.Button(r3, text=i18n.tr('terminal.clear_log'), command=lambda: self.txt_term.delete("1.0", "end")).pack(side="left")
 
-            ttk.Label(f, text="帧构造助手(SP 子协议):").pack(anchor="w", pady=(6, 0))
+            ttk.Label(f, text=i18n.tr('terminal.frame_builder_sp_sub_protocol')).pack(anchor="w", pady=(6, 0))
             r4 = ttk.Frame(f); r4.pack(fill="x", pady=3)
             ttk.Label(r4, text="SP body(hex):").pack(side="left")
             self.ent_spbody = ttk.Entry(r4, width=30)
             self.ent_spbody.pack(side="left", padx=4)
-            ttk.Button(r4, text="构造→原始框", command=self.do_build_sp).pack(side="left")
-            ttk.Label(r4, text="例: 57 0123 4567 ⟶ SPW 0x0123=0x45,0x67",
+            ttk.Button(r4, text=i18n.tr('terminal.build_raw_box'), command=self.do_build_sp).pack(side="left")
+            ttk.Label(r4, text=i18n.tr('terminal.e_g_57_0123_4567_spw_0x0123_0x45_0x67'),
                       foreground="#666").pack(side="left", padx=6)
 
             self.txt_term = scrolledtext.ScrolledText(f, height=20, font=("monospace", 10))
@@ -3457,7 +3538,7 @@ def launch_gui(verbose: bool = False):
             try:
                 data = bytes.fromhex(self.ent_hex.get().replace(" ", ""))
             except ValueError as e:
-                messagebox.showwarning(APP_TITLE, f"hex 解析失败: {e}"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.hex_parse_failed_0').format(e)); return
             if self.var_auto_semi.get() and not data.endswith(b";"):
                 data += b";"
             def job(cat):
@@ -3480,14 +3561,14 @@ def launch_gui(verbose: bool = False):
             try:
                 body = bytes.fromhex(self.ent_spbody.get().replace(" ", ""))
             except ValueError as e:
-                messagebox.showwarning(APP_TITLE, f"hex 解析失败: {e}"); return
+                messagebox.showwarning(APP_TITLE, i18n.tr('common.hex_parse_failed_0').format(e)); return
             try:
                 frame = sp_frame(body)
             except CatError as e:
                 messagebox.showwarning(APP_TITLE, str(e)); return
             self.ent_hex.delete(0, "end")
             self.ent_hex.insert(0, frame.hex())
-            self.txt_term.insert("end", f"SP frame = {frame.hex()}   (校验 {frame[-2]:02X})\n")
+            self.txt_term.insert("end", i18n.tr('terminal.sp_frame_0_checksum_1').format(frame.hex(), format(frame[-2], '02X')))
             self.txt_term.see("end")
 
     app = App()

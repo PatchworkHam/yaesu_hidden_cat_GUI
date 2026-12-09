@@ -7,6 +7,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+from . import i18n
 from .core import BACKUP_FORMAT, BACKUP_VERSION
 from .profiles import FRAM_ADDRESS_MIN, FRAM_ADDRESS_MAX, get_rig_value
 from .transport import CatError, HiddenCat
@@ -17,7 +18,7 @@ def load_json(path) -> dict:
     with open(path, "r", encoding="utf-8") as fp:
         value = json.load(fp)
     if not isinstance(value, dict):
-        raise ValueError("JSON root must be an object")
+        raise ValueError(i18n.tr("file.json_root_must_be_an_object"))
     return value
 
 
@@ -57,7 +58,7 @@ FRAM_TI_TXT_LINE = 16
 def pack_fram_ti_txt(known: bytearray, data: bytearray,
                      line_bytes: int = FRAM_TI_TXT_LINE) -> str:
     if len(known) != len(data):
-        raise ValueError("TI-TXT 打包要求 known 与 data 长度一致")
+        raise ValueError(i18n.tr('file.ti_txt_packing_requires_known_and_data_to_have_t'))
     runs, start = [], None
     for addr, flag in enumerate(known):
         if flag and start is None:
@@ -85,9 +86,9 @@ def parse_fram_ti_txt(text: str) -> list[tuple[int, bytes]]:
         if current is None:
             return
         if not buf:
-            raise ValueError(f"@0x{current:04X} 段没有数据")
+            raise ValueError(i18n.tr('file.segment_0x_0_has_no_data').format(format(current, '04X')))
         if current + len(buf) - 1 > FRAM_ADDRESS_MAX:
-            raise ValueError(f"@0x{current:04X} 段超出 FRAM 范围")
+            raise ValueError(i18n.tr('file.segment_0x_0_is_outside_the_fram_range').format(format(current, '04X')))
         runs.append((current, bytes(buf)))
 
     for raw in text.splitlines():
@@ -100,21 +101,21 @@ def parse_fram_ti_txt(text: str) -> list[tuple[int, bytes]]:
             flush()
             value = line[1:].strip()
             if not value or any(c not in "0123456789ABCDEFabcdef" for c in value):
-                raise ValueError(f"无效的 TI-TXT 地址行: {raw!r}")
+                raise ValueError(i18n.tr('file.invalid_ti_txt_address_line_0').format(repr(raw)))
             current = int(value, 16)
             if current > FRAM_ADDRESS_MAX:
-                raise ValueError(f"地址超出 FRAM 范围: 0x{current:04X}")
+                raise ValueError(i18n.tr('file.address_outside_the_fram_range_0x_0').format(format(current, '04X')))
             buf = bytearray()
             continue
         if current is None:
-            raise ValueError("TI-TXT 数据前缺少 @ 地址行")
+            raise ValueError(i18n.tr('file.ti_txt_data_is_missing_a_preceding_address_line'))
         for token in line.split():
             if len(token) != 2 or any(c not in "0123456789ABCDEFabcdef" for c in token):
-                raise ValueError(f"无效的 TI-TXT 字节: {token!r}")
+                raise ValueError(i18n.tr('file.invalid_ti_txt_byte_0').format(repr(token)))
             buf.append(int(token, 16))
     flush()
     if not runs:
-        raise ValueError("TI-TXT 中没有数据")
+        raise ValueError(i18n.tr('file.ti_txt_contains_no_data'))
     return runs
 
 
@@ -128,12 +129,12 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
              if opts.get(k)]
     total = len(steps) or 1
     if not steps:
-        data["backup"] = {"error": "No backup sections selected"}
+        data["backup"] = {"error": i18n.tr("file.no_backup_sections_selected")}
     for si, s in enumerate(steps):
         if cancel is not None and cancel.is_set():
-            raise CatError("已取消")
+            raise CatError(i18n.tr('file.cancelled'))
         if progress:
-            progress(si, total, f"采集 {s} …")
+            progress(si, total, i18n.tr('file.collecting_0').format(s))
 
         if s == "ve":
             try:
@@ -183,10 +184,10 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
                 start = get_rig_value(cat.profile, "settings_table", "start_addr")
                 end = get_rig_value(cat.profile, "settings_table", "end_addr")
                 if start is None or end is None:
-                    raise CatError("当前机型未配置设置表 FRAM 范围")
+                    raise CatError(i18n.tr('file.this_model_profile_has_no_settings_table_fram_ra'))
                 tb = cat.read_fram(
                     int(start), int(end),
-                    progress=(lambda a, b: progress(si, total, f"设置表 {a}/{b}", a, b)
+                    progress=(lambda a, b: progress(si, total, i18n.tr('file.settings_table_0_1').format(a, b), a, b)
                               if progress else None),
                     cancel=cancel, strict=True)
                 data["settings_table"] = {
@@ -233,7 +234,7 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
             try:
                 mb = cat.read_fram(
                     start, end, cancel=cancel, strict=True,
-                    progress=(lambda a, b: progress(si, total, f"外部 FRAM {a}/{b}", a, b)
+                    progress=(lambda a, b: progress(si, total, i18n.tr('file.external_fram_0_1').format(a, b), a, b)
                               if progress else None))
                 data["mem"] = {
                     "space": "external_fram",
@@ -249,7 +250,7 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
             if "error" in value:
                 errors.append(f"{prefix}: {value['error']}")
             elif value.get("ok") is False:
-                errors.append(f"{prefix}: device reported unsupported/negative response")
+                errors.append(i18n.tr("file.device_reported_unsupported_negative_respons").format(prefix))
             else:
                 for key, child in value.items():
                     collect_errors(f"{prefix}.{key}" if prefix else str(key), child)
@@ -282,7 +283,7 @@ def _restore(cat: HiddenCat, start: int, data: bytes, progress, cancel,
         back = cat.read_fram(start, start + len(data) - 1, cancel=cancel, strict=True)
         if back != data:
             bad = [i for i, (a, b) in enumerate(zip(data, back)) if a != b]
-            raise CatError(f"写回校验失败：{len(bad)} 处不一致，例如偏移 {bad[:8]}")
+            raise CatError(i18n.tr('file.write_back_verification_failed_0_mismatches_e_g_').format(len(bad), bad[:8]))
     return len(data)
 
 
@@ -291,16 +292,16 @@ def restore_table(cat: HiddenCat, table: bytes, progress=None, cancel=None,
     start = get_rig_value(cat.profile, "settings_table", "start_addr")
     expected_len = get_rig_value(cat.profile, "settings_table", "length")
     if start is None or expected_len is None:
-        raise CatError("当前机型未配置可恢复的设置表")
+        raise CatError(i18n.tr('file.this_model_profile_has_no_restorable_settings_ta'))
     if len(table) != int(expected_len):
-        raise ValueError(f"设置表长度必须为 {expected_len} 字节，收到 {len(table)}")
+        raise ValueError(i18n.tr('file.settings_table_length_must_be_0_bytes_received_1').format(expected_len, len(table)))
     return _restore(cat, int(start), table, progress, cancel, verify)
 
 
 def restore_fram(cat: HiddenCat, start: int, mem: bytes, progress=None, cancel=None,
                  verify: bool | None = None) -> int:
     if not mem:
-        raise ValueError("FRAM 恢复数据不能为空")
+        raise ValueError(i18n.tr('file.fram_restore_data_must_not_be_empty'))
     return _restore(cat, start, mem, progress, cancel, verify)
 
 

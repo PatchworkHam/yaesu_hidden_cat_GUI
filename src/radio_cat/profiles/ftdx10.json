@@ -425,7 +425,7 @@
       7
     ],
     "ts_conditional": {
-      "1": "仅非 10 W"
+      "1": "$config.non_10w_only"
     }
   },
   "settings_table": {

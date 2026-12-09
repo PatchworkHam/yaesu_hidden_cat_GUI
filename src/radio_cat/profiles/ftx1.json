@@ -301,7 +301,7 @@
           ]
         },
         "0xB5A7": {
-          "name": "EU B2 第二码",
+          "name": "EU B2 second code",
           "row": 6,
           "bands": [
             [
@@ -341,7 +341,7 @@
           ]
         },
         "0xA4C5": {
-          "name": "UK C2 第二码",
+          "name": "UK C2 second code",
           "row": 7,
           "bands": [
             [
@@ -370,7 +370,7 @@
           "name": "DEV",
           "row": 8,
           "bands": [],
-          "bands_note": "无对应 TX 表，固件不额外限制（宽频）"
+          "bands_note": "$config.no_corresponding_tx_table_firmware_imposes_no_ex"
         },
         "0x6DA0": {
           "name": "EXP B3",
@@ -398,7 +398,7 @@
           "name": "undefined",
           "row": 6,
           "bands": [],
-          "bands_note": "未定义区域码，固件不额外限制？"
+          "bands_note": "$config.undefined_region_code_no_extra_firmware_limit"
         }
       },
       "cap_rows": [
@@ -524,13 +524,13 @@
           25
         ]
       ],
-      "note": "区域码决定发射频段与区域功率表行；50 W / 100 W 还取决于功率等级设置和子模块机种 ID。"
+      "note": "$config.the_region_code_determines_the_tx_bands_and_regi"
     },
     "class_flags": {
       "exclusive": true,
       "on": 1,
       "off": 0,
-      "note": "0x3CA3/4/5 分别是 100/50/10 W 等级标志，互斥；写后需整机断电重启。",
+      "note": "$config.0x3ca3_4_5_are_the_100_50_10_w_level_flags_mutua",
       "items": [
         {
           "id": "p100",
@@ -582,12 +582,12 @@
     "variants": [
       {
         "id": "100w",
-        "label": "100 W / 13.8 V（195 项）",
+        "label": "$config.100_w_13_8_v_195_items",
         "data_key": "service_items_100w"
       },
       {
         "id": "10w",
-        "label": "10 W / 电池（255 项）",
+        "label": "$config.10_w_battery_255_items",
         "data_key": "service_items"
       }
     ],
@@ -604,16 +604,16 @@
   "submodules": [
     {
       "id": "pa",
-      "name": "PA 控制子模块",
+      "name": "$config.pa_control_submodule",
       "frame_prefix": "EXT3",
-      "note": "50 W 与 100 W 的硬限幅在子模块：数据 Flash 偏移 0x0001 的 16 位机种 ID。0x4B1F=50 W，0xD8B1/0xF837=100 W。写入后必须整机断电重启。",
+      "note": "$config.the_50_w_and_100_w_hard_limits_live_in_the_submo",
       "forward": {
         "command": "SPT",
         "direction": "W",
         "key": "EX",
         "key_from_payload": true,
         "max_payload": 32,
-        "note": "SPTWEX → MAIN 内部链路 → 通道 3；要求 MAIN 空闲（RAM[0x3CAEE]==0，无法经 CAT 读取）。帧会原样到达子模块，无 ACK。"
+        "note": "$config.sptwex_main_internal_link_channel_3_requires_mai"
       },
       "direct": {
         "read_command": "JP",
@@ -621,7 +621,7 @@
         "read_response_length": 25,
         "read_value_offset": 6,
         "read_value_length": 4,
-        "read_warning": "返回 MAIN 侧 RAM 标记（0x823068），不是子模块实测值；开机会被清 0，不能用来验证写入结果。",
+        "read_warning": "$config.returns_the_main_side_ram_flag_0x823068_not_a_me",
         "write_command": "JP",
         "write_key": "SPA1",
         "write_value_length": 4,
@@ -638,14 +638,14 @@
       "fields": [
         {
           "id": "model_id",
-          "name": "机种 ID",
+          "name": "$config.model_id",
           "offset": 1,
           "size": 2,
           "endian": "big",
           "values": {
             "4B1F": "50 W",
             "D8B1": "100 W",
-            "F837": "100 W（备用）"
+            "F837": "100 W (spare)"
           },
           "write": {
             "op": "write_byte"

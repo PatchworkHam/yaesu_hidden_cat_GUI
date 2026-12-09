@@ -44,6 +44,7 @@ export PATH="$VENV/bin:$PATH"
     --enable-plugin=tk-inter \
     --include-data-dir="$ROOT/src/radio_cat/profiles=radio_cat/profiles" \
     --include-data-dir="$ROOT/src/radio_cat/data=radio_cat/data" \
+    --include-data-dir="$ROOT/src/radio_cat/lang=radio_cat/lang" \
     "${EXCLUDE_ARGS[@]}" \
     --python-flag=-OO \
     --lto=yes \

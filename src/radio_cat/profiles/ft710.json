@@ -160,7 +160,7 @@
           ]
         },
         "0x020B": {
-          "name": "区域 020B",
+          "name": "Region 020B",
           "row": 1,
           "bands": [
             [
@@ -350,7 +350,7 @@
           ]
         },
         "0x50E2": {
-          "name": "宽频 50E2",
+          "name": "Wideband 50E2",
           "row": 4,
           "bands": [
             [
@@ -368,7 +368,7 @@
           ]
         },
         "0x306F": {
-          "name": "USA/宽频 306F",
+          "name": "USA/wideband 306F",
           "row": 5,
           "bands": [
             [
@@ -386,7 +386,7 @@
           ]
         },
         "0xD32D": {
-          "name": "10 段 D32D",
+          "name": "10-band D32D",
           "row": 5,
           "bands": [
             [
@@ -432,7 +432,7 @@
           ]
         },
         "0xD950": {
-          "name": "12 段 D950",
+          "name": "12-band D950",
           "row": 7,
           "bands": [
             [
@@ -486,7 +486,7 @@
           ]
         },
         "0xA4C5": {
-          "name": "宽频 A4C5",
+          "name": "Wideband A4C5",
           "row": 7,
           "bands": [
             [
@@ -514,7 +514,7 @@
           ]
         },
         "0x7753": {
-          "name": "10 段 7753",
+          "name": "10-band 7753",
           "row": 9,
           "bands": [
             [
@@ -560,7 +560,7 @@
           ]
         },
         "0x9CF7": {
-          "name": "宽频 9CF7",
+          "name": "Wideband 9CF7",
           "row": 9,
           "bands": [
             [
@@ -578,7 +578,7 @@
           ]
         },
         "0xA983": {
-          "name": "11 段 A983",
+          "name": "11-band A983",
           "row": 6,
           "bands": [
             [
@@ -628,7 +628,7 @@
           ]
         },
         "0xB5A7": {
-          "name": "宽频 B5A7",
+          "name": "Wideband B5A7",
           "row": 6,
           "bands": [
             [
@@ -718,7 +718,7 @@
           25
         ]
       ],
-      "note": "FT-710 的区域码受 P51 跳线约束：JP 写入会把宽码折回窄码，start-mode 1/7 也可能被跳线归一化；未列出的码没有 TX 表。"
+      "note": "$config.ft_710_region_codes_are_constrained_by_the_p51_j"
     }
   },
   "hidden_commands": [

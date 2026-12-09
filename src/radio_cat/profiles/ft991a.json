@@ -475,9 +475,9 @@
       ]
     ],
     "mode_labels": {
-      "8": "仅 VHF/UHF 扩展位（137–164 / 420–470）",
-      "128": "仅 HF/50 扩展位（1.8–30 / 50–54）",
-      "136": "全扩展（HF 1.8–30 / 50–54 + VHF/UHF 137–164 / 420–470）"
+      "8": "$config.vhf_uhf_extension_bits_only_137_164_420_470",
+      "128": "$config.hf_50_extension_bits_only_1_8_30_50_54",
+      "136": "$config.full_extension_hf_1_8_30_50_54_vhf_uhf_137_164_4"
     },
     "mode_tables": {
       "136": [

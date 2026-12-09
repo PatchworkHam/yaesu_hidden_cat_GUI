@@ -1,29 +1,29 @@
 ﻿start,end,size,name,ram,confidence,evidence,purpose,values
-0x0000,0x0002,2,reserved,—,confirmed,实测确认；无正常路径引用,保留区,—（实测确认）
-0x0002,0x0004,2,**magic slot 1**,—,confirmed,0x2474 写 A5; 0x24A6/AC 读回比对 0xA55A,魔数槽 1,0xA5（魔数片 1；固件以 0xA55A 校验）
-0x0004,0x0006,2,**magic slot 2**,—,confirmed,0x247A/8C 写 5A; 0x24A6/AC 读回,魔数槽 2,0x5A（魔数片 2；固件以 0xA55A 校验）
-0x0006,0x0008,2,**config pair**（含功率等级）,**0xFF200A/0xFF200B**,confirmed,启动 0x1614→0x24F0 载入；0x2502/0x250C 写回；等级 = RAM[0xFF200B]&0x18（0x1492）,配置对（含功率等级）,0x0007 bit0-2=TS（市场/类型；资料列出 0/2/3/6）；bit3-4=功率等级：0x18=100W、0x00=50W、0x08=20W、0x10=10W；0x0006/0x0007 必须成对读改写；JP 写入保留 0x0006 与 0x0007 bit5-7
-0x0008,0x0009,1,init flag,—,confirmed,0x2520/2E 读; 0x2548 匹配后写入,初始化标志,0xA5（初始化完成标志）
-0x0009,0x000A,1,reserved,—,confirmed,实测确认；无引用,保留,—
-0x000A,0x0138,302,**internal settings blk0 (302B)**,0xFF8BA2,confirmed,块读写**长度 0x12E**（0x1648 读 / 0x24D8 写）→ 0x0A..0x137；SP 路径上界 <0x138（0x1D3A2）,内部设置块 0（302B）,302B 菜单/设置值；具体项未逐项列举；改前备份
-0x0138,0x0150,24,reserved,—,confirmed,实测确认；间隙,保留间隙,
-0x0150,0x02AE,350,**internal settings blk1 (350B)**,0xFF8CD0,confirmed,0x1830 写 0x15E 字节；0x2552 写 0x96 字节到 0x0150；0x2576 写 0xC8 字节到 0x01E6；含功率字段,内部设置块 1（350B，含功率字段与 PE 校准）,0x024C-0x0251=6 个频段/模式的功率上限（PC 与标准 CAT EX 菜单 1601–1606 写同一段；功率页只写等级，不写该段）；0x0254-0x0257=MG 增益（上限 0x65=101，非功率）；0x0233-0x0244=PE TX AUDIO EQ/P-EQ（FREQ 0-7/0-9/0-18；LEVEL -20..+10；BWTH 1-10；
-0x02AE,0x05A6,760,reserved / undocumented,—,confirmed,实测确认；无即时基址引用,保留/未记录,
-0x05A6,0x06AA,260,**CW message 5×52B**,—,confirmed,0x229E 写 5×0x34 字节（模板 0x22C6）,CW 消息 5×52B,5 条 CW 消息，每条 52B（高级维护中可写）
-0x06AA,0x07A4,250,**RTTY/PSK message 5×50B**,—,confirmed,0x2362 写 5×0x32 字节（模板 0x238E）,RTTY/PSK 消息 5×50B,5 条 RTTY/PSK 消息，每条 50B
-0x07A4,0x089E,250,reserved / undocumented,—,confirmed,实测确认；间隙,保留间隙,
-0x089E,0x0D30,1170,"**band stack bank0 (13×90B, A 组)**",—,confirmed,0x1AC2→0x1BD0 循环 13× 调 90B 写入器 0x1BE2,频段堆栈 bank0（13×90B，A 组）,13×90B 频段堆栈记录
-0x0D30,0x11C2,1170,"band stack bank1 (13×90B, A 组)",—,confirmed,0x1ACA→0x1BD0,频段堆栈 bank1（13×90B，A 组）,13×90B 频段堆栈记录
-0x11C2,0x1654,1170,"band stack bank2 (13×90B, A 组)",—,confirmed,0x1AD2→0x1BD0,频段堆栈 bank2（13×90B，A 组）,13×90B 频段堆栈记录
-0x1654,0x1AE6,1170,"band stack bank3 (13×90B, B 组)",—,confirmed,0x1ADA→0x1BD0,频段堆栈 bank3（13×90B，B 组）,13×90B 频段堆栈记录
-0x1AE6,0x1F78,1170,"band stack bank4 (13×90B, B 组)",—,confirmed,0x1AE2→0x1BD0,频段堆栈 bank4（13×90B，B 组）,13×90B 频段堆栈记录
-0x1F78,0x240A,1170,"band stack bank5 (13×90B, B 组)",—,confirmed,0x1AEA→0x1BD0,频段堆栈 bank5（13×90B，B 组）,13×90B 频段堆栈记录
-0x240A,0x2464,90,VFO state A (90B),—,inferred,0x2F1C 给出基址 0x240A 交给 90B 写入器 0x2EE4,VFO 状态 A（90B）,90B VFO 状态记录（具体字段未逐项列举）
-0x2464,0x24BE,90,VFO state B (90B),—,inferred,控制字节前的第二个 90B 槽,VFO 状态 B（90B）,90B VFO 状态记录（具体字段未逐项列举）
-0x24BE,0x24C5,7,band control 7B,—,confirmed,0x1B06/0x1B10/0x1B1A–0x1B32 字节写；0x2FAA 5B 块写；0x1670 读,频段控制 7B,7B 频段控制标志（具体位定义未逐项确认）
-0x24C5,0x273B,630,stack/QMB records 7×90B,—,inferred,0x2F6E 计算 0x24C5 + n*90；初始化循环 0x1B42 跑 5 次,堆栈/QMB 记录 7×90B,7×90B 堆栈/Quick Memory 记录
-0x273B,0x275C,33,memory control 33B,—,confirmed,初始化 0x1B5A–0x1B86：两个标志字节 + 两个 15B 位图,存储控制 33B,2 个标志字节 + 2×15B 位图
-0x275C,0x507E,10530,**memory channels 117×90B**,—,confirmed,0x2F5A 计算 0x275C + n*90；0x2943 块读写 0x17BF0/0x1D96C,存储信道 117×90B,117 个存储信道，每条 90B
-0x507E,0x5510,1170,presets 13×90B,—,confirmed,0x1BA2 循环 13× 调用 90B 写入器 0x1BE2,预设 13×90B,13 个预设，每条 90B
-0x5510,0x556A,90,special preset 1×90B,—,inferred,0x1BC6 在 0x5510 调 0x1BE2 一次,特殊预设 1×90B,1 个特殊预设，90B
-0x556A,0x8000,10902,unused,—,inferred,无引用；SPW/SPR 限制地址 <0x8000（0x1D2BA/0x1D31A）,未分配,—（未分配；SPW/SPR 地址需 <0x8000）
+0x0000,0x0002,2,reserved,—,confirmed,实测确认；无正常路径引用,$config.reserved_area,$config.measured_confirmed
+0x0002,0x0004,2,**magic slot 1**,—,confirmed,0x2474 写 A5; 0x24A6/AC 读回比对 0xA55A,$config.magic_slot_1_2,$config.0xa5_magic_part_1_firmware_checks_0xa55a
+0x0004,0x0006,2,**magic slot 2**,—,confirmed,0x247A/8C 写 5A; 0x24A6/AC 读回,$config.magic_slot_2_2,$config.0x5a_magic_part_2_firmware_checks_0xa55a
+0x0006,0x0008,2,$config.config_pair_including_power_level,**0xFF200A/0xFF200B**,confirmed,启动 0x1614→0x24F0 载入；0x2502/0x250C 写回；等级 = RAM[0xFF200B]&0x18（0x1492）,$config.config_pair_including_power_level_2,$config.0x0007_bit0_2_ts_market_type_docs_list_0_2_3_6_b
+0x0008,0x0009,1,init flag,—,confirmed,0x2520/2E 读; 0x2548 匹配后写入,$config.initialization_flag,$config.0xa5_initialization_complete_flag
+0x0009,0x000A,1,reserved,—,confirmed,实测确认；无引用,$config.reserved_2,—
+0x000A,0x0138,302,**internal settings blk0 (302B)**,0xFF8BA2,confirmed,块读写**长度 0x12E**（0x1648 读 / 0x24D8 写）→ 0x0A..0x137；SP 路径上界 <0x138（0x1D3A2）,$config.internal_settings_block_0_302b,$config.302b_menu_settings_values_individual_items_not_l
+0x0138,0x0150,24,reserved,—,confirmed,实测确认；间隙,$config.reserved_gap,
+0x0150,0x02AE,350,**internal settings blk1 (350B)**,0xFF8CD0,confirmed,0x1830 写 0x15E 字节；0x2552 写 0x96 字节到 0x0150；0x2576 写 0xC8 字节到 0x01E6；含功率字段,$config.internal_settings_block_1_350b_includes_power_fi,$config.0x024c_0x0251_power_limits_for_6_bands_modes_pc_
+0x02AE,0x05A6,760,reserved / undocumented,—,confirmed,实测确认；无即时基址引用,$config.reserved_not_recorded,
+0x05A6,0x06AA,260,**CW message 5×52B**,—,confirmed,0x229E 写 5×0x34 字节（模板 0x22C6）,$config.cw_messages_5_52b,$config.5_cw_messages_52b_each_writable_in_advanced_main
+0x06AA,0x07A4,250,**RTTY/PSK message 5×50B**,—,confirmed,0x2362 写 5×0x32 字节（模板 0x238E）,$config.rtty_psk_messages_5_50b,$config.5_rtty_psk_messages_50b_each
+0x07A4,0x089E,250,reserved / undocumented,—,confirmed,实测确认；间隙,$config.reserved_gap,
+0x089E,0x0D30,1170,$config.band_stack_bank0_13_90b_group_a,—,confirmed,0x1AC2→0x1BD0 循环 13× 调 90B 写入器 0x1BE2,$config.band_stack_bank0_13_90b_group_a_2,$config.13_90b_band_stack_records
+0x0D30,0x11C2,1170,$config.band_stack_bank1_13_90b_group_a,—,confirmed,0x1ACA→0x1BD0,$config.band_stack_bank1_13_90b_group_a_2,$config.13_90b_band_stack_records
+0x11C2,0x1654,1170,$config.band_stack_bank2_13_90b_group_a,—,confirmed,0x1AD2→0x1BD0,$config.band_stack_bank2_13_90b_group_a_2,$config.13_90b_band_stack_records
+0x1654,0x1AE6,1170,$config.band_stack_bank3_13_90b_group_b,—,confirmed,0x1ADA→0x1BD0,$config.band_stack_bank3_13_90b_group_b_2,$config.13_90b_band_stack_records
+0x1AE6,0x1F78,1170,$config.band_stack_bank4_13_90b_group_b,—,confirmed,0x1AE2→0x1BD0,$config.band_stack_bank4_13_90b_group_b_2,$config.13_90b_band_stack_records
+0x1F78,0x240A,1170,$config.band_stack_bank5_13_90b_group_b,—,confirmed,0x1AEA→0x1BD0,$config.band_stack_bank5_13_90b_group_b_2,$config.13_90b_band_stack_records
+0x240A,0x2464,90,VFO state A (90B),—,inferred,0x2F1C 给出基址 0x240A 交给 90B 写入器 0x2EE4,$config.vfo_state_a_90b_2,$config.90b_vfo_state_record_individual_fields_not_liste
+0x2464,0x24BE,90,VFO state B (90B),—,inferred,控制字节前的第二个 90B 槽,$config.vfo_state_b_90b_2,$config.90b_vfo_state_record_individual_fields_not_liste
+0x24BE,0x24C5,7,band control 7B,—,confirmed,0x1B06/0x1B10/0x1B1A–0x1B32 字节写；0x2FAA 5B 块写；0x1670 读,$config.band_control_7b_2,$config.7b_band_control_flags_individual_bit_definitions
+0x24C5,0x273B,630,stack/QMB records 7×90B,—,inferred,0x2F6E 计算 0x24C5 + n*90；初始化循环 0x1B42 跑 5 次,$config.stack_qmb_records_7_90b_2,$config.7_90b_stack_quick_memory_records
+0x273B,0x275C,33,memory control 33B,—,confirmed,初始化 0x1B5A–0x1B86：两个标志字节 + 两个 15B 位图,$config.memory_control_33b_2,$config.2_flag_bytes_2_15b_bitmaps
+0x275C,0x507E,10530,**memory channels 117×90B**,—,confirmed,0x2F5A 计算 0x275C + n*90；0x2943 块读写 0x17BF0/0x1D96C,$config.memory_channels_117_90b_2,$config.117_memory_channels_90b_each
+0x507E,0x5510,1170,presets 13×90B,—,confirmed,0x1BA2 循环 13× 调用 90B 写入器 0x1BE2,$config.presets_13_90b_2,$config.13_presets_90b_each
+0x5510,0x556A,90,special preset 1×90B,—,inferred,0x1BC6 在 0x5510 调 0x1BE2 一次,$config.special_preset_1_90b_2,$config.1_special_preset_90b
+0x556A,0x8000,10902,unused,—,inferred,无引用；SPW/SPR 限制地址 <0x8000（0x1D2BA/0x1D31A）,$config.unallocated,$config.unallocated_spw_spr_address_must_be_0x8000

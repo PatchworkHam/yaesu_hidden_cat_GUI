@@ -8,6 +8,8 @@ import json
 import sys
 from pathlib import Path
 
+from . import i18n
+
 APP_DIR = Path(__file__).resolve().parent
 PROFILE_DIR = APP_DIR / "profiles"
 
@@ -18,6 +20,16 @@ FRAM_ADDRESS_MAX = 0x7FFF
 BUILTIN_PROFILE_DEFAULTS = {
     "cw_messages": {"slots": 5, "max_chars": 50},
 }
+
+
+def _localize(value):
+    if isinstance(value, str):
+        return i18n.tr(value) if value.startswith("$") else value
+    if isinstance(value, list):
+        return [_localize(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _localize(item) for key, item in value.items()}
+    return value
 
 
 def get_rig_value(profile: dict | None, section: str, key: str, default=None):
@@ -51,7 +63,7 @@ def pwr_bits_from_text(text: str, profile: dict | None = None) -> int:
     for label, bits in (get_rig_value(profile, "power", "levels", {}) or {}).items():
         if t == str(label).upper() or t == f"0X{int(bits):02X}":
             return int(bits)
-    raise ValueError(f"未配置的功率等级: {text!r}")
+    raise ValueError(i18n.tr('profile.unconfigured_power_level_0').format(repr(text)))
 
 
 def fmt_ranges(segments) -> str:
@@ -65,12 +77,13 @@ def load_rig_profiles() -> dict:
             try:
                 item = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(item, dict):
-                    raise ValueError("配置根必须是对象")
+                    raise ValueError(i18n.tr('profile.configuration_root_must_be_an_object'))
+                item = _localize(item)
                 for key, value in BUILTIN_PROFILE_DEFAULTS.items():
                     item.setdefault(key, json.loads(json.dumps(value)))
                 profiles.append(item)
             except (OSError, ValueError) as exc:
-                print(f"警告: 配置 {path.name} 加载失败: {exc}", file=sys.stderr)
+                print(i18n.tr('profile.warning_failed_to_load_config_0_1').format(path.name, exc), file=sys.stderr)
     profiles.sort(key=lambda item: item.get("name", item.get("id", "")))
     return {"format": "yaesu-hidden-cat-profiles", "version": 1, "profiles": profiles}
 
@@ -100,7 +113,7 @@ def load_fram_regions(profile: dict | None = None) -> list[dict]:
                 row["size_i"] = int(row["size"])
             except (KeyError, ValueError):
                 continue
-            rows.append(row)
+            rows.append(_localize(row))
     return rows
 
 
@@ -126,6 +139,6 @@ def load_service_items(profile: dict | None = None, variant: str | None = None) 
                 continue
             band = str(row.get("band_mhz", "")).strip()
             row["band_mhz_f"] = float(band) if band else None
-            row["label"] = str(row.get("label", "")).strip() or "标签未提供"
-            rows.append(row)
+            row["label"] = str(row.get("label", "")).strip() or i18n.tr('profile.label_not_provided')
+            rows.append(_localize(row))
     return rows

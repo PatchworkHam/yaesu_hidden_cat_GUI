@@ -1,5 +1,7 @@
 # Yaesu hidden CAT
 
+简体中文 | [English](README.en.md)
+
 配置驱动的 CAT 桌面工具：串口 / TCP 连接、隐藏 CAT 命令、FRAM 读写、
 功率与频段、服务菜单、PE 参数均衡，以及完整备份与恢复。
 
@@ -19,6 +21,7 @@
 - FRAM：按区域查看与编辑，支持 SPR/SPW、TI-TXT 导入导出与整表备份。
 - 服务菜单与 PE 参数均衡：按配置开放。
 - 备份与恢复：JSON 完整备份，含校验信息。
+- 多语言支持：界面文本与配置显示文本由 `src/radio_cat/lang/*.json` 提供，可在 `|||` → 语言中切换中英文。
 
 ![FRAM读写](img/screenshot-2.webp)
 
@@ -65,6 +68,7 @@ Windows 首次构建会通过 Wine 自动下载 MinGW64。
 - `src/radio_cat/file_ops.py`：备份、恢复及 JSON/TI-TXT 文件操作
 - `src/radio_cat/profiles.py`：配置加载与数据文件读取
 - `src/radio_cat/ui/main_window.py`：桌面界面
+- `src/radio_cat/lang/*.json`：界面语言文件
 - `src/radio_cat/profiles/*.json`：每个机型独立配置
 - `src/radio_cat/profiles/profile-template.json.example`：配置模板
 - `src/radio_cat/data/<model>/`：机型数据（FRAM 映射、地区表、服务菜单）
