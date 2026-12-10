@@ -3,6 +3,7 @@
 """机型配置加载与数据文件读取。配置内容由 JSON 负责，代码不做结构校验。"""
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import sys
@@ -75,12 +76,12 @@ def load_rig_profiles() -> dict:
     if PROFILE_DIR.exists():
         for path in sorted(PROFILE_DIR.glob("*.json")):
             try:
-                item = json.loads(path.read_text(encoding="utf-8"))
+                item = json.loads(path.read_text(encoding="utf-8-sig"))
                 if not isinstance(item, dict):
                     raise ValueError(i18n.tr('profile.configuration_root_must_be_an_object'))
                 item = _localize(item)
                 for key, value in BUILTIN_PROFILE_DEFAULTS.items():
-                    item.setdefault(key, json.loads(json.dumps(value)))
+                    item.setdefault(key, copy.deepcopy(value))
                 profiles.append(item)
             except (OSError, ValueError) as exc:
                 print(i18n.tr('profile.warning_failed_to_load_config_0_1').format(path.name, exc), file=sys.stderr)

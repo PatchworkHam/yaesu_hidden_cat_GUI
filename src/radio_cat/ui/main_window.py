@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import weakref
 
 from .. import i18n
 from ..core import (APP_TITLE, APP_VERSION, BACKUP_FORMAT, BUTTON_TIPS,
@@ -54,7 +55,44 @@ def _system_file(save: bool, **kw):
 
 def launch_gui(verbose: bool = False):
     import tkinter as tk
-    from tkinter import ttk, filedialog, messagebox, scrolledtext
+    from tkinter import ttk as _ttk, filedialog, messagebox, scrolledtext
+
+    _tr_vars = weakref.WeakValueDictionary()
+
+    class _TrStringVar(tk.StringVar):
+        def __init__(self, master=None, value=None, name=None):
+            self._i18n_key = getattr(value, "i18n_key", None)
+            super().__init__(master=master, value=value, name=name)
+            _tr_vars[str(self)] = self
+
+        def set(self, value):
+            self._i18n_key = getattr(value, "i18n_key", None)
+            super().set(value)
+
+    def _track_widget(cls):
+        class _W(cls):
+            def __init__(self, *args, **kw):
+                self._i18n_key = getattr(kw.get("text"), "i18n_key", None)
+                super().__init__(*args, **kw)
+
+            def configure(self, cnf=None, **kw):
+                if "text" in kw:
+                    self._i18n_key = getattr(kw["text"], "i18n_key", None)
+                return super().configure(cnf, **kw)
+            config = configure
+        return _W
+
+    class _TtkProxy:
+        Label = _track_widget(_ttk.Label)
+        Button = _track_widget(_ttk.Button)
+        LabelFrame = Labelframe = _track_widget(_ttk.LabelFrame)
+        Checkbutton = _track_widget(_ttk.Checkbutton)
+
+        def __getattr__(self, name):
+            return getattr(_ttk, name)
+
+    ttk = _TtkProxy()
+    tk_StringVar = _TrStringVar
 
 
     class App(tk.Tk):
@@ -173,7 +211,9 @@ def launch_gui(verbose: bool = False):
 
         def _ts_label(self, ts):
             note = self._ts_note(ts)
-            return f"TS{ts}（{note}）" if note else f"TS{ts}"
+            if not note:
+                return f"TS{ts}"
+            return f"TS{ts}（{note}）" if i18n.LANGUAGE == "zh_CN" else f"TS{ts} ({note})"
 
         def _ts_ui_value(self, ts):
             return f"TS{ts}"
@@ -265,31 +305,25 @@ def launch_gui(verbose: bool = False):
             e.pack(side="left", padx=4)
             return e
 
-        def _retranslate_widgets(self, root, reverse):
+        def _retranslate_widgets(self, root):
             for w in root.winfo_children():
-                try:
-                    name = str(w.cget("textvariable"))
-                except tk.TclError:
-                    name = ""
-                if name:
-                    value = str(self.getvar(name))
-                    key = reverse.get(value)
-                    if key:
-                        self.setvar(name, i18n.tr(key))
-                else:
+                if not isinstance(w, (_ttk.Entry, tk.Entry, _ttk.Combobox)):
                     try:
-                        text = str(w.cget("text"))
+                        name = str(w.cget("textvariable"))
                     except tk.TclError:
-                        text = ""
-                    key = reverse.get(text)
-                    if key:
-                        w.configure(text=i18n.tr(key))
-                if isinstance(w, ttk.Treeview):
-                    for col in w["columns"]:
-                        key = reverse.get(str(w.heading(col, "text")))
+                        name = ""
+                    if name:
+                        var = _tr_vars.get(name)
+                        if var is not None and var._i18n_key:
+                            var.set(i18n.tr(var._i18n_key))
+                    else:
+                        key = getattr(w, "_i18n_key", None)
                         if key:
-                            w.heading(col, text=i18n.tr(key))
-                self._retranslate_widgets(w, reverse)
+                            w.configure(text=i18n.tr(key))
+                if isinstance(w, _ttk.Treeview):
+                    for col, key in getattr(w, "_i18n_headings", {}).items():
+                        w.heading(col, text=i18n.tr(key))
+                self._retranslate_widgets(w)
 
         def _reload_config_texts(self):
             pid = getattr(self, "current_profile_id", "")
@@ -306,13 +340,12 @@ def launch_gui(verbose: bool = False):
                 values = self._profile_names()
                 self.cmb_profile.configure(values=values)
                 self.cmb_profile.set(profile.get("name", profile.get("id", "")))
-            self._refresh_profile_dependent_widgets()
+            self._refresh_profile_dependent_widgets(reset_inputs=False)
 
         def _on_language_change(self, name=None, _event=None):
-            reverse = {value: key for key, value in i18n.catalog().items()}
             i18n.set_language(name or i18n.LANGUAGE)
             self.var_lang.set(i18n.LANGUAGE)
-            self._retranslate_widgets(self, reverse)
+            self._retranslate_widgets(self)
             for slot, label in enumerate(getattr(self, "km_slot_labels", []), 1):
                 label.configure(text=i18n.tr('misc.slot_0').format(slot))
             self._reload_config_texts()
@@ -320,15 +353,10 @@ def launch_gui(verbose: bool = False):
                 key = getattr(self.nametowidget(tab), "_i18n_tab", None)
                 if key:
                     self.nb.tab(tab, text=i18n.tr(key))
-            self.btn_cancel.configure(text=i18n.tr("common.cancel"))
-            if hasattr(self, "btn_open"):
-                self.btn_open.configure(text=i18n.tr(
-                    "connect.close" if self.link.is_open else "connect.open"))
-            if hasattr(self, "cmb_link"):
-                values = (i18n.tr("connect.serial"), "TCP")
-                self.cmb_link.configure(values=values)
-                if self.cmb_link.get() != "TCP":
-                    self.cmb_link.set(values[0])
+            values = (i18n.tr("connect.serial"), "TCP")
+            self.cmb_link.configure(values=values)
+            if self.cmb_link.get() != "TCP":
+                self.cmb_link.set(values[0])
             self._refresh_model_banner()
             self._refresh_menu_texts()
 
@@ -412,12 +440,7 @@ def launch_gui(verbose: bool = False):
                 pass
             self.after(80, self._poll)
 
-        def _set_busy(self, b, text=""):
-            self.logq.put(("busy", b))
-            if text:
-                self.status(text)
-
-        def bg(self, fn, done_msgs=None):
+        def bg(self, fn):
             if not self.link.is_open:
                 messagebox.showwarning(APP_TITLE, i18n.tr('common.open_the_serial_port_on_the_connect_tab_first'))
                 return
@@ -425,7 +448,9 @@ def launch_gui(verbose: bool = False):
                 messagebox.showinfo(APP_TITLE, i18n.tr('common.a_task_is_running_wait_or_click_cancel'))
                 return
             self.cancel.clear()
-            self._set_busy(True, i18n.tr("app.status.running"))
+            self.busy = True
+            self.btn_cancel.configure(state="normal")
+            self.var_status.set(i18n.tr("app.status.running"))
 
             def runner():
                 try:
@@ -433,7 +458,8 @@ def launch_gui(verbose: bool = False):
                 except Exception as e:  # noqa
                     self.log(i18n.tr('common.error_0').format(e))
                 finally:
-                    self._set_busy(False, i18n.tr("app.status.ready"))
+                    self.logq.put(("busy", False))
+                    self.status(i18n.tr("app.status.ready"))
             threading.Thread(target=runner, daemon=True).start()
 
         def on_cancel(self):
@@ -447,7 +473,7 @@ def launch_gui(verbose: bool = False):
             hm.add_command(label=f"Yaesu Hidden CAT {APP_VERSION}", state="disabled")
             hm.add_separator()
             lm = tk.Menu(hm, tearoff=0)
-            self.var_lang = tk.StringVar(value=i18n.LANGUAGE)
+            self.var_lang = tk_StringVar(value=i18n.LANGUAGE)
             for name in i18n.LANGUAGES:
                 lm.add_radiobutton(label=name, value=name, variable=self.var_lang,
                                    command=lambda n=name: self._on_language_change(n))
@@ -467,6 +493,7 @@ def launch_gui(verbose: bool = False):
             self._menu.entryconfigure(self._exit_entry, label=i18n.tr("menu.exit"))
 
         def _on_close(self):
+            self.cancel.set()
             try:
                 self.link.close()
             finally:
@@ -476,13 +503,13 @@ def launch_gui(verbose: bool = False):
         def _build(self):
             top = ttk.Frame(self, padding=(6, 4))
             top.pack(fill="x")
-            self.var_status = tk.StringVar(value=i18n.tr("app.status.ready"))
+            self.var_status = tk_StringVar(value=i18n.tr("app.status.ready"))
             ttk.Label(top, textvariable=self.var_status, foreground="#054").pack(side="left")
             self.btn_cancel = ttk.Button(top, text=i18n.tr("common.cancel"),
                                          command=self.on_cancel, state="disabled")
             self.btn_cancel.pack(side="right")
 
-            self.var_model_info = tk.StringVar(value=i18n.tr("app.model.offline"))
+            self.var_model_info = tk_StringVar(value=i18n.tr("app.model.offline"))
             model_bar = ttk.Frame(self, padding=(8, 0, 8, 5))
             model_bar.pack(fill="x")
             ttk.Label(model_bar, textvariable=self.var_model_info, anchor="w").pack(side="left", fill="x", expand=True)
@@ -536,17 +563,23 @@ def launch_gui(verbose: bool = False):
                     yield c
                     yield from walk(c)
 
-            label_tips = [(i18n.tr(key), tip_key) for key, tip_key in BUTTON_TIPS.items()]
             for w in walk(self):
-                try:
-                    txt = str(w.cget("text"))
-                except Exception:
+                if not isinstance(w, (_ttk.Button, _ttk.Checkbutton)):
                     continue
-                for label, tip_key in label_tips:
-                    if txt == label or txt.startswith(label + " "):
-                        ToolTip(w, lambda key=tip_key: i18n.tr(key))
-                        break
+                key = getattr(w, "_i18n_key", None)
+                tip_key = BUTTON_TIPS.get(key)
+                if tip_key is None:
+                    try:
+                        tip_key = BUTTON_TIPS.get(str(w.cget("text")))
+                    except Exception:
+                        pass
+                if tip_key is not None:
+                    ToolTip(w, lambda widget=w, default=tip_key: i18n.tr(
+                        BUTTON_TIPS.get(getattr(widget, "_i18n_key", None), default)))
             for attr, tip_key in (
+                ("btn_e0", BUTTON_TIPS["misc.e0_read_0"]),
+                ("btn_e8", BUTTON_TIPS["misc.e8_read_0"]),
+                ("btn_spard", BUTTON_TIPS["misc.spard_read_0_b"]),
                 ("btn_term_ascii", 'common.send_a_cat_text_command_terminator_appended_auto'),
                 ("btn_term_hex", 'common.advanced_send_a_protocol_frame_as_raw_bytes'),
             ):
@@ -557,7 +590,10 @@ def launch_gui(verbose: bool = False):
         def _tree(self, parent, cols, headings, height):
             box = ttk.Frame(parent)
             tree = ttk.Treeview(box, columns=cols, show="headings", height=height)
+            tree._i18n_headings = {}
             for c, txt, width in headings:
+                if getattr(txt, "i18n_key", None):
+                    tree._i18n_headings[c] = txt.i18n_key
                 tree.heading(c, text=txt)
                 tree.column(c, width=width, anchor="w")
             ybar = ttk.Scrollbar(box, orient="vertical", command=tree.yview)
@@ -878,7 +914,7 @@ def launch_gui(verbose: bool = False):
             self.btn_km_write_selected = self._btn(cw_btns, i18n.tr('misc.write_selected_slot'), self.do_km_write_selected, width=14)
             self.btn_km_clear = self._btn(cw_btns, i18n.tr('misc.clear_selected_slot'), self.do_km_clear, width=14)
             self.btn_km_write_changed = self._btn(cw_btns, i18n.tr('misc.write_modified_slots'), self.do_km_write_changed, width=16)
-            self.var_km_status = tk.StringVar(value=i18n.tr('misc.not_read_writing_empty_text_clears_the_slot'))
+            self.var_km_status = tk_StringVar(value=i18n.tr('misc.not_read_writing_empty_text_clears_the_slot'))
             ttk.Label(cw_btns, textvariable=self.var_km_status, style="Subtle.TLabel").pack(side="left", padx=8)
 
             # --- CW 单条文本缓冲（KT，部分机型支持） ---
@@ -903,7 +939,7 @@ def launch_gui(verbose: bool = False):
             lbl(row, i18n.tr('misc.jp_value_16_bit_hex'))
             self.ent_jp_value = entry(row, 8)
             lbl(row, i18n.tr('misc.complement'))
-            self.var_jp_complement = tk.StringVar(value="----")
+            self.var_jp_complement = tk_StringVar(value="----")
             ttk.Label(row, textvariable=self.var_jp_complement,
                       foreground="#555").pack(side="left", padx=(0, 6))
             self.ent_jp_value.bind("<KeyRelease>", self._update_jp_complement)
@@ -1223,7 +1259,7 @@ def launch_gui(verbose: bool = False):
             self.cmb_region = ttk.Combobox(rr, width=34, state="readonly")
             self.cmb_region.pack(side="left", padx=4)
             self.btn_region_write = self._btn(rr, i18n.tr('power.write_region_reboots'), self.do_region_write)
-            self.var_region_info = tk.StringVar(value=i18n.tr('common.region_not_read'))
+            self.var_region_info = tk_StringVar(value=i18n.tr('common.region_not_read'))
             ttk.Label(self.region_box, textvariable=self.var_region_info, foreground="#555",
                       justify="left", wraplength=980).pack(anchor="w", padx=8, pady=(0, 4))
             self.region_tree_box, self.region_tree = self._tree(
@@ -1238,11 +1274,11 @@ def launch_gui(verbose: bool = False):
                       text=i18n.tr('power.selecting_a_table_row_fills_in_the_region_code_a'),
                       foreground="#777", wraplength=980, justify="left").pack(
                           anchor="w", padx=8, pady=(0, 4))
-            self.var_region_fifty = tk.StringVar(value=i18n.tr('power.50_w_regions_not_read'))
+            self.var_region_fifty = tk_StringVar(value=i18n.tr('power.50_w_regions_not_read'))
             ttk.Label(self.region_box, textvariable=self.var_region_fifty,
                       foreground="#555", wraplength=980, justify="left").pack(
                           anchor="w", padx=8, pady=(0, 4))
-            self.var_region_note = tk.StringVar(value="")
+            self.var_region_note = tk_StringVar(value="")
             ttk.Label(self.region_box, textvariable=self.var_region_note, foreground="#777",
                       wraplength=980, justify="left").pack(anchor="w", padx=8, pady=(0, 4))
 
@@ -1256,10 +1292,10 @@ def launch_gui(verbose: bool = False):
             self.cmb_class = ttk.Combobox(crow, width=18, state="readonly")
             self.cmb_class.pack(side="left", padx=4)
             self.btn_class_write = self._btn(crow, i18n.tr('power.write_level'), self.do_class_write)
-            self.var_class_info = tk.StringVar(value=i18n.tr('common.power_level_not_read'))
+            self.var_class_info = tk_StringVar(value=i18n.tr('common.power_level_not_read'))
             ttk.Label(self.class_box, textvariable=self.var_class_info, foreground="#555",
                       wraplength=980, justify="left").pack(anchor="w", padx=8, pady=(0, 2))
-            self.var_class_note = tk.StringVar(value="")
+            self.var_class_note = tk_StringVar(value="")
             ttk.Label(self.class_box, textvariable=self.var_class_note, foreground="#777",
                       wraplength=980, justify="left").pack(anchor="w", padx=8, pady=(0, 4))
 
@@ -1269,11 +1305,11 @@ def launch_gui(verbose: bool = False):
             box.pack(fill="x", pady=4)
             row = ttk.Frame(box); row.pack(fill="x", padx=6, pady=4)
             self.btn_cfg_read = self._btn(row, i18n.tr('power.read_config'), self.do_cfg_read)
-            self.var_cfg_raw = tk.StringVar(value=i18n.tr('common.device_settings_not_read_yet'))
+            self.var_cfg_raw = tk_StringVar(value=i18n.tr('common.device_settings_not_read_yet'))
             ttk.Label(row, textvariable=self.var_cfg_raw).pack(side="left", padx=10)
-            self.var_cfg_ts = tk.StringVar(value="TS：--")
-            self.var_cfg_pwr = tk.StringVar(value=i18n.tr('common.power_level'))
-            self.var_cfg_exp = tk.StringVar(value=i18n.tr('common.extended_bands'))
+            self.var_cfg_ts = tk_StringVar(value="TS：--")
+            self.var_cfg_pwr = tk_StringVar(value=i18n.tr('common.power_level'))
+            self.var_cfg_exp = tk_StringVar(value=i18n.tr('common.extended_bands'))
             for v in (self.var_cfg_ts, self.var_cfg_pwr, self.var_cfg_exp):
                 ttk.Label(row, textvariable=v, foreground="#054").pack(side="left", padx=8)
 
@@ -1307,13 +1343,13 @@ def launch_gui(verbose: bool = False):
                                             state=("normal" if ts_enabled else "disabled"))
             self.btn_cfg_write.pack(side="left", padx=4)
 
-            self.var_range = tk.StringVar(value=i18n.tr('common.band_range_preview'))
+            self.var_range = tk_StringVar(value=i18n.tr('common.band_range_preview'))
             ttk.Label(box, textvariable=self.var_range, foreground="#555",
                       wraplength=980, justify="left").pack(anchor="w", padx=8, pady=(0, 3))
             self._update_ts_preview()
 
             row4 = ttk.Frame(box); row4.pack(fill="x", padx=6, pady=(0, 4))
-            self.var_cfg_byte = tk.StringVar(value=i18n.tr('common.fram_7_write_bytes'))
+            self.var_cfg_byte = tk_StringVar(value=i18n.tr('common.fram_7_write_bytes'))
             ttk.Label(row4, textvariable=self.var_cfg_byte, font=("Consolas", 11, "bold"),
                       foreground=THEME["accent"]).pack(side="left")
             ttk.Label(row4, text=i18n.tr('power.hex_binary_preview_does_not_write_the_device'),
@@ -1347,6 +1383,7 @@ def launch_gui(verbose: bool = False):
                 self.region_tree.delete(iid)
             cfg = self._region_cfg()
             rows = cfg.get("cap_rows") or []
+            fifty = []
             for key, meta in sorted((cfg.get("codes") or {}).items(),
                                     key=lambda kv: int(kv[0], 16)):
                 row = meta.get("row")
@@ -1355,16 +1392,12 @@ def launch_gui(verbose: bool = False):
                 self.region_tree.insert("", "end", values=(
                     key, meta.get("name", i18n.tr('power.unconfirmed')), self._region_cap_text(caps),
                     self._bands_text(bands, meta.get("bands_note"))))
+                if caps and caps[0] == 50:
+                    fifty.append(f"{key} {meta.get('name', '')}")
             if hasattr(self, "var_region_fifty"):
-                fifty = []
-                for key, meta in sorted((cfg.get("codes") or {}).items(),
-                                        key=lambda kv: int(kv[0], 16)):
-                    row = meta.get("row")
-                    caps = rows[row] if isinstance(row, int) and 0 <= row < len(rows) else []
-                    if caps and caps[0] == 50:
-                        fifty.append(f"{key} {meta.get('name', '')}")
+                sep = "、" if i18n.LANGUAGE == "zh_CN" else ", "
                 self.var_region_fifty.set(
-                    i18n.tr('fram.50_w_regions') + ("、".join(fifty) if fifty
+                    i18n.tr('fram.50_w_regions') + (sep.join(fifty) if fifty
                                       else i18n.tr('fram.none_row_1_cannot_be_reached_by_region_code_use_')))
 
         def _region_table_pick(self, _event=None):
@@ -1863,7 +1896,7 @@ def launch_gui(verbose: bool = False):
             elif current:
                 self._last_enabled_tab = current
 
-        def _refresh_profile_dependent_widgets(self):
+        def _refresh_profile_dependent_widgets(self, reset_inputs: bool = True):
             p = self._profile_cfg()
             get = lambda sec, key, d=None: get_rig_value(p, sec, key, d)
 
@@ -1892,13 +1925,19 @@ def launch_gui(verbose: bool = False):
             levels = get("power", "levels") or {}
             labels = tuple(str(k) for k in levels)
             pwr_ui = get("capabilities", "power_config_read") or get("capabilities", "power_class_write")
-            put("cmb_pwr", values=("-",) + labels, state=("readonly" if labels and pwr_ui else "disabled"))
-            self.cmb_pwr.set("-")
+            pwr_vals = ("-",) + labels
+            put("cmb_pwr", values=pwr_vals, state=("readonly" if labels and pwr_ui else "disabled"))
+            if reset_inputs or self.cmb_pwr.get() not in pwr_vals:
+                self.cmb_pwr.set("-")
             ts_tables = get("power", "ts_tables") or {}
             ts_labels = tuple(self._ts_ui_value(i) for i in sorted(int(k) for k in ts_tables))
-            put("cmb_ts", values=("-",) + ts_labels,
+            ts_vals = ("-",) + ts_labels
+            put("cmb_ts", values=ts_vals,
                 state=("readonly" if ts_labels and get("capabilities", "ts_exp_write") else "disabled"))
-            self.cmb_ts.set("-" if ts_labels else i18n.tr('power.no_band_combination_configured_for_this_model'))
+            if not ts_labels:
+                self.cmb_ts.set(i18n.tr('power.no_band_combination_configured_for_this_model'))
+            elif reset_inputs or self.cmb_ts.get() not in ts_vals:
+                self.cmb_ts.set("-")
             put("btn_e0", text=i18n.tr('misc.e0_read_0').format(get('dumps', 'e0_length') or i18n.tr('misc.not_configured')))
             put("btn_e8", text=i18n.tr('misc.e8_read_0').format(get('dumps', 'e8_length') or i18n.tr('misc.not_configured')))
             put("btn_spard", text=i18n.tr('misc.spard_read_0_b').format(get('settings_table', 'length') or i18n.tr('misc.not_configured')))
@@ -1906,13 +1945,15 @@ def launch_gui(verbose: bool = False):
                 self.bk_widgets["table"].configure(text=i18n.tr('common.settings_calibration_table_0_b').format(get('settings_table', 'length') or i18n.tr('misc.not_configured')))
                 self.bk_widgets["e0"].configure(text=f"E0 ({get('dumps', 'e0_length') or i18n.tr('misc.not_configured')}B)")
                 self.bk_widgets["e8"].configure(text=f"E8 ({get('dumps', 'e8_length') or i18n.tr('misc.not_configured')}B)")
-            fill("ent_fram_s", f"{FRAM_ADDRESS_MIN:04X}")
-            fill("ent_fram_e", f"{FRAM_ADDRESS_MAX:04X}")
+            if reset_inputs:
+                fill("ent_fram_s", f"{FRAM_ADDRESS_MIN:04X}")
+                fill("ent_fram_e", f"{FRAM_ADDRESS_MAX:04X}")
             single = get("fram", "sp_mode") == "single_byte"
             put("lbl_fram_data", text=(i18n.tr('common.data_1_byte_hex') if single else i18n.tr('common.data_2_byte_hex')))
             put("btn_reg_read", text=(i18n.tr('common.read_1_byte') if single else i18n.tr('common.read_2_bytes')))
             put("btn_reg_write", text=(i18n.tr('common.write_1_byte') if single else i18n.tr('common.write_2_bytes')))
-            fill("ent_data", "00" if single else "0000")
+            if reset_inputs:
+                fill("ent_data", "00" if single else "0000")
             setv("var_region_note", str(self._region_cfg().get("note", "") or ""))
             if self._class_items():
                 if not self.class_box.winfo_manager():
@@ -2219,10 +2260,10 @@ def launch_gui(verbose: bool = False):
             self.cmb_module = ttk.Combobox(r0, width=34, state="readonly")
             self.cmb_module.pack(side="left", padx=4)
             self.cmb_module.bind("<<ComboboxSelected>>", self._module_pick)
-            self.var_module_info = tk.StringVar(value=i18n.tr('modules.no_submodule_selected'))
+            self.var_module_info = tk_StringVar(value=i18n.tr('modules.no_submodule_selected'))
             ttk.Label(r0, textvariable=self.var_module_info, foreground="#555").pack(
                 side="left", padx=10)
-            self.var_mod_gate = tk.StringVar(value="")
+            self.var_mod_gate = tk_StringVar(value="")
             ttk.Label(f, textvariable=self.var_mod_gate, foreground="#777",
                       wraplength=980, justify="left").pack(anchor="w", padx=6)
 
@@ -2272,7 +2313,7 @@ def launch_gui(verbose: bool = False):
             ttk.Label(r, text=i18n.tr('fram.end_hex_inclusive')).pack(side="left")
             self.ent_fram_e = ttk.Entry(r, width=8); self.ent_fram_e.insert(0, f"{FRAM_ADDRESS_MAX:04X}")
             self.ent_fram_e.pack(side="left", padx=4)
-            self.var_fram_range_label = tk.StringVar(
+            self.var_fram_range_label = tk_StringVar(
                 value=i18n.tr('common.addresses_are_hexadecimal_full_range_0x_0_0x_1_2').format(format(FRAM_ADDRESS_MIN, '04X'), format(FRAM_ADDRESS_MAX, '04X'), format(FRAM_ADDRESS_MAX - FRAM_ADDRESS_MIN + 1, ',')))
             ttk.Label(r, textvariable=self.var_fram_range_label,
                       style="Subtle.TLabel").pack(side="left", padx=10)
@@ -2395,7 +2436,8 @@ def launch_gui(verbose: bool = False):
             name = row.get("purpose") or row.get("name") or "—"
             values = row.get("values") or i18n.tr('fram.unconfirmed')
             evidence = row.get("evidence") or "—"
-            confidence = i18n.tr(_CONFIDENCE_KEYS.get(row.get("confidence"), row.get("confidence") or i18n.tr('power.unconfirmed')))
+            raw_conf = row.get("confidence")
+            confidence = i18n.tr(_CONFIDENCE_KEYS[raw_conf]) if raw_conf in _CONFIDENCE_KEYS else (raw_conf or i18n.tr('power.unconfirmed'))
             head = (f"0x{start:04X}–0x{end:04X}"
                     f"（{row.get('size', end - start + 1)}B）· {name}")
             if addr is not None:
@@ -2780,7 +2822,7 @@ def launch_gui(verbose: bool = False):
             self.cmb_sm_variant = ttk.Combobox(info, width=26, state="readonly")
             self.cmb_sm_variant.pack(side="left")
             self.cmb_sm_variant.bind("<<ComboboxSelected>>", self.on_sm_variant_change)
-            self.var_sm_model = tk.StringVar(value="")
+            self.var_sm_model = tk_StringVar(value="")
             ttk.Label(info, textvariable=self.var_sm_model, style="Subtle.TLabel",
                       wraplength=820, justify="left").pack(side="left", padx=10)
 
@@ -3183,7 +3225,7 @@ def launch_gui(verbose: bool = False):
             ttk.Label(r, text=i18n.tr('pe.current_response')).pack(side="left")
             self.ent_pe_cur2 = ttk.Entry(r, width=34); self.ent_pe_cur2.pack(side="left", padx=4)
 
-            self.var_pe_note = tk.StringVar(value=(
+            self.var_pe_note = tk_StringVar(value=(
                 i18n.tr('common.pe_parameter_address_0_a_pe_write_directly_chang').format(self._pe_addr_text())))
             ttk.Label(f, textvariable=self.var_pe_note, foreground="#a00",
                       justify="left", wraplength=1050).pack(anchor="w", pady=4)

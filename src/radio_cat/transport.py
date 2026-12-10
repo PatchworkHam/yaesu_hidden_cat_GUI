@@ -88,26 +88,27 @@ class SerialLink:
         mode = str(flow_control_mode).lower()
         if mode not in ("none", "rtscts", "xonxoff", "dsrdtr"):
             raise ValueError(i18n.tr('transport.unsupported_flow_control_mode'))
-        self.close()
-        target = port.strip()
-        if tcp:
-            if target.startswith("tcp://"):
-                target = "socket://" + target[len("tcp://"):]
-            elif "://" not in target:
-                host, _, port_text = target.rpartition(":")
-                if not host or not port_text.isdigit() or not 0 < int(port_text) < 65536:
-                    raise ValueError(i18n.tr('transport.tcp_endpoint_must_be_host_port'))
-                target = "socket://" + target
-            self.ser = serial.serial_for_url(target, baudrate=baud, timeout=0.05)
-        else:
-            self.ser = serial.Serial(
-                port=target, baudrate=baud, bytesize=bytesize, parity=parity,
-                stopbits=stopbits, timeout=0.05,
-                rtscts=(mode == "rtscts"), xonxoff=(mode == "xonxoff"),
-                dsrdtr=(mode == "dsrdtr"))
-        self.port, self.baud, self.stopbits = target, baud, stopbits
-        self.bytesize, self.parity, self.flow_control_mode = bytesize, parity, mode
-        self.is_tcp = bool(tcp)
+        with self.lock:
+            self.close()
+            target = port.strip()
+            if tcp:
+                if target.startswith("tcp://"):
+                    target = "socket://" + target[len("tcp://"):]
+                elif "://" not in target:
+                    host, _, port_text = target.rpartition(":")
+                    if not host or not port_text.isdigit() or not 0 < int(port_text) < 65536:
+                        raise ValueError(i18n.tr('transport.tcp_endpoint_must_be_host_port'))
+                    target = "socket://" + target
+                self.ser = serial.serial_for_url(target, baudrate=baud, timeout=0.05)
+            else:
+                self.ser = serial.Serial(
+                    port=target, baudrate=baud, bytesize=bytesize, parity=parity,
+                    stopbits=stopbits, timeout=0.05,
+                    rtscts=(mode == "rtscts"), xonxoff=(mode == "xonxoff"),
+                    dsrdtr=(mode == "dsrdtr"))
+            self.port, self.baud, self.stopbits = target, baud, stopbits
+            self.bytesize, self.parity, self.flow_control_mode = bytesize, parity, mode
+            self.is_tcp = bool(tcp)
 
     def close(self) -> bool:
         restored = False
@@ -140,9 +141,9 @@ class SerialLink:
                 f" / {self.flow_control_mode}")
 
     def write(self, data: bytes):
-        if not self.is_open:
-            raise CatNotOpen(i18n.tr('transport.serial_port_is_not_open'))
         with self.lock:
+            if not self.is_open:
+                raise CatNotOpen(i18n.tr('transport.serial_port_is_not_open'))
             self._rx.clear()          # 上一条命令的残留字节不参与新回包
             self.ser.reset_input_buffer()
             self.ser.write(data)
@@ -162,50 +163,57 @@ class SerialLink:
         return self._read_some(n)
 
     def read_exact(self, n: int, timeout: float) -> bytes:
-        if not self.is_open:
-            raise CatNotOpen(i18n.tr('transport.serial_port_is_not_open'))
-        end = time.monotonic() + timeout
-        buf = self._rx
-        while len(buf) < n and time.monotonic() < end:
-            chunk = self._read_some(n - len(buf))
-            if chunk:
-                buf += chunk
-        if len(buf) < n:
-            out = bytes(buf)
-            buf.clear()
-            raise CatTimeout(i18n.tr('transport.expected_0_bytes_received_only_1_received_2').format(n, len(out), hexs(out)))
-        out = bytes(buf[:n])
-        del buf[:n]                       # 多收的字节留在缓冲区给下一次读取
-        return out
+        with self.lock:
+            if not self.is_open:
+                raise CatNotOpen(i18n.tr('transport.serial_port_is_not_open'))
+            end = time.monotonic() + timeout
+            buf = self._rx
+            while len(buf) < n and time.monotonic() < end:
+                chunk = self._read_some(n - len(buf))
+                if chunk:
+                    buf += chunk
+            if len(buf) < n:
+                out = bytes(buf)
+                buf.clear()
+                raise CatTimeout(i18n.tr('transport.expected_0_bytes_received_only_1_received_2').format(n, len(out), hexs(out)))
+            out = bytes(buf[:n])
+            del buf[:n]                   # 多收的字节留在缓冲区给下一次读取
+            return out
 
     def read_until(self, term: bytes, timeout: float) -> bytes:
-        end = time.monotonic() + timeout
-        buf = self._rx
-        idx = buf.find(term)
-        while idx < 0 and time.monotonic() < end:
-            chunk = self._read_available()
-            if chunk:
-                buf += chunk
-                idx = buf.find(term)
-        if idx >= 0:
-            stop = idx + len(term)
-            out = bytes(buf[:stop])
-            del buf[:stop]
+        with self.lock:
+            if not self.is_open:
+                raise CatNotOpen(i18n.tr('transport.serial_port_is_not_open'))
+            end = time.monotonic() + timeout
+            buf = self._rx
+            idx = buf.find(term)
+            while idx < 0 and time.monotonic() < end:
+                chunk = self._read_available()
+                if chunk:
+                    buf += chunk
+                    idx = buf.find(term)
+            if idx >= 0:
+                stop = idx + len(term)
+                out = bytes(buf[:stop])
+                del buf[:stop]
+                return out
+            out = bytes(buf)
+            buf.clear()
             return out
-        out = bytes(buf)
-        buf.clear()
-        return out
 
     def drain(self, seconds: float) -> bytes:
-        end = time.monotonic() + seconds
-        buf = self._rx
-        while time.monotonic() < end:
-            chunk = self._read_available()
-            if chunk:
-                buf += chunk
-        out = bytes(buf)
-        buf.clear()
-        return out
+        with self.lock:
+            if not self.is_open:
+                return b""
+            end = time.monotonic() + seconds
+            buf = self._rx
+            while time.monotonic() < end:
+                chunk = self._read_available()
+                if chunk:
+                    buf += chunk
+            out = bytes(buf)
+            buf.clear()
+            return out
 
 # ============================================================ 协议封装
 class HiddenCat:
@@ -236,12 +244,14 @@ class HiddenCat:
         return self.link.read_exact(int(expect), timeout)
 
     def _ascii(self, cmd: str, expect=None, timeout=None) -> bytes:
-        self.link.write(cmd.encode("ascii") + b";")
-        return self._read(expect, timeout or self._t_for(32, 0.6))
+        with self.link.lock:
+            self.link.write(cmd.encode("ascii") + b";")
+            return self._read(expect, timeout or self._t_for(32, 0.6))
 
     def _sp(self, body: bytes, expect, timeout=None) -> bytes:
-        self.link.write(sp_frame(body))
-        return self._read(expect, timeout or self._t_for(32, 0.6))
+        with self.link.lock:
+            self.link.write(sp_frame(body))
+            return self._read(expect, timeout or self._t_for(32, 0.6))
 
     def _sp_mode(self) -> str:
         return "single_byte" if get_rig_value(self.profile, "fram", "sp_mode") == "single_byte" else "pair"
@@ -315,7 +325,7 @@ class HiddenCat:
         text = text.upper()
         if len(text) > min(30, self.kt_remaining()):
             raise ValueError(i18n.tr('transport.kt_text_exceeds_the_limit_or_remaining_buffer'))
-        if any(not (0x20 <= ord(ch) <= 0x5F or ord(ch) == 0x7D) for ch in text):
+        if any(ch == ";" or not (0x20 <= ord(ch) <= 0x5F or ord(ch) == 0x7D) for ch in text):
             raise ValueError(i18n.tr('transport.kt_text_contains_invalid_characters'))
         return self._ok(self._ascii("KT1" + text, expect=-1), "kt_write")
 
@@ -350,7 +360,7 @@ class HiddenCat:
         limit = self._km_max_chars()
         if len(text) > limit:
             raise ValueError(i18n.tr('transport.cw_message_exceeds_the_0_character_limit').format(limit))
-        if any(not 0x20 <= ord(ch) <= 0x5F for ch in text):
+        if any(ch == ";" or not 0x20 <= ord(ch) <= 0x5F for ch in text):
             raise ValueError(i18n.tr('transport.cw_message_contains_invalid_characters'))
         suffix = "}" if len(text) < limit else ""
         return self._ok(self._ascii(f"KM{slot}{text}{suffix}", expect=-1), "km_write")
@@ -359,7 +369,7 @@ class HiddenCat:
         return self._ok(self._ascii("EK", expect=-1), "ek")
 
     def eo(self, a: int, sign: str, b: int, ddd: int) -> bytes:
-        if a not in (0, 1, 2) or b not in (0, 1, 2) or sign not in "+-" or not 0 <= ddd <= 999:
+        if a not in (0, 1, 2) or b not in (0, 1, 2) or sign not in ("+", "-") or not 0 <= ddd <= 999:
             raise ValueError(i18n.tr('transport.eo_parameter_is_out_of_range'))
         return self._ok(self._ascii(f"EO{a}{sign}{b}{ddd:03d}", expect=-1), "eo")
 
@@ -431,6 +441,8 @@ class HiddenCat:
         return self._ascii(self.jp_prefix, timeout=2.0)
 
     def jp_write(self, hex8: str) -> bytes:
+        if not self.jp_prefix:
+            raise CatError(i18n.tr('transport.profile_is_missing_the_jp_prefix'))
         h = hex8.strip().upper()
         if len(h) != 8 or any(c not in "0123456789ABCDEF" for c in h):
             raise ValueError(i18n.tr('transport.jp_write_requires_8_hexadecimal_characters'))
@@ -630,44 +642,41 @@ class HiddenCat:
             return self._ok(self._sp(b"NS" + idx, -1), "spn_write")
         return self._ok(self._sp(b"NW" + idx + data, -1), "spn_write")
 
-    def spa_we(self) -> bytes:
-        r = self._sp(b"AWE", 2)
+    def _sp_ack(self, body: bytes, err_key: str) -> bytes:
+        r = self._sp(body, 2)
         if r != b"A;":
-            raise CatError(i18n.tr('transport.spa_we_not_confirmed_0').format(hexs(r)))
+            raise CatError(i18n.tr(err_key).format(hexs(r)))
         return r
+
+    def spa_we(self) -> bytes:
+        return self._sp_ack(b"AWE", 'transport.spa_we_not_confirmed_0')
 
     def spa_rd(self) -> bytes:
         n = int(get_rig_value(self.profile, "settings_table", "length", 0) or 0)
         return self._sp(b"ARD", 5 + n + 2, timeout=self._t_for(n, 1.2))
 
     def spa_cl(self) -> bytes:
-        r = self._sp(b"ACL", 2)
-        if r != b"A;":
-            raise CatError(i18n.tr('transport.spa_cl_not_confirmed_0').format(hexs(r)))
-        return r
+        return self._sp_ack(b"ACL", 'transport.spa_cl_not_confirmed_0')
 
     def spa_et(self) -> bytes:
-        r = self._sp(b"AET", 2)
-        if r != b"A;":
-            raise CatError(i18n.tr('transport.spa_et_not_confirmed_0').format(hexs(r)))
-        return r
+        return self._sp_ack(b"AET", 'transport.spa_et_not_confirmed_0')
 
     def spsdr(self, b0: int, b1: int) -> bytes:
         return self._sp(bytes([0x53, 0x44, 0x52, b0 & 0xFF, b1 & 0xFF]), 9)
 
     # ---- 配置字节 / 批量 ----
-    def read_config_pair(self) -> tuple[int, int, bytes]:
+    def _config_pair_addr(self) -> int:
         addr = get_rig_value(self.profile, "fram", "config_pair_addr")
         if addr is None:
             raise CatError(i18n.tr('transport.profile_does_not_provide_config_pair_addresses'))
-        r = self.spr(int(addr), strict=True)
+        return int(addr)
+
+    def read_config_pair(self) -> tuple[int, int, bytes]:
+        r = self.spr(self._config_pair_addr(), strict=True)
         return r[5], r[6], r
 
     def write_config_pair(self, b0: int, b1: int) -> bytes:
-        addr = get_rig_value(self.profile, "fram", "config_pair_addr")
-        if addr is None:
-            raise CatError(i18n.tr('transport.profile_does_not_provide_config_pair_addresses'))
-        return self.spw(int(addr), b0, b1)
+        return self.spw(self._config_pair_addr(), b0, b1)
 
     def write_fram(self, start: int, data: bytes, progress=None, cancel=None, verify=False) -> int:
         if not data:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import tempfile
 from pathlib import Path
 from . import i18n
 from .core import BACKUP_FORMAT, BACKUP_VERSION
@@ -13,9 +14,8 @@ from .profiles import FRAM_ADDRESS_MIN, FRAM_ADDRESS_MAX, get_rig_value
 from .transport import CatError, HiddenCat
 
 
-
 def load_json(path) -> dict:
-    with open(path, "r", encoding="utf-8") as fp:
+    with open(path, "r", encoding="utf-8-sig") as fp:
         value = json.load(fp)
     if not isinstance(value, dict):
         raise ValueError(i18n.tr("file.json_root_must_be_an_object"))
@@ -24,11 +24,15 @@ def load_json(path) -> dict:
 
 def _atomic_write(path, data, mode: str) -> None:
     target = Path(path)
-    temp = target.with_name(target.name + ".tmp")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    temp = Path(tmp_name)
     try:
-        with open(temp, mode, encoding=None if "b" in mode else "utf-8",
-                  newline=None if "b" in mode else "\n") as fp:
+        with os.fdopen(fd, mode, encoding=None if "b" in mode else "utf-8",
+                       newline=None if "b" in mode else "\n") as fp:
             fp.write(data)
+            fp.flush()
+            os.fsync(fp.fileno())
         os.replace(temp, target)
     except Exception:
         try:
@@ -130,35 +134,34 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
     total = len(steps) or 1
     if not steps:
         data["backup"] = {"error": i18n.tr("file.no_backup_sections_selected")}
+    simple_ops = {
+        "ve": lambda: (lambda r: {"raw_hex": r.hex(), "text": r.decode("latin-1")})(cat.ve()),
+        "kt": lambda: {"raw_hex": cat.kt_read().hex()},
+        "spard": lambda: (lambda r: {"raw_hex": r.hex(), "len": len(r)})(cat.spa_rd()),
+        "e0": lambda: (lambda r: {"len": len(r), "hex": r.hex()})(cat.e0()),
+        "e8": lambda: (lambda r: {"len": len(r), "hex": r.hex()})(cat.e8()),
+        "jp": lambda: {"raw_hex": cat.jp_read().hex()},
+    }
     for si, s in enumerate(steps):
         if cancel is not None and cancel.is_set():
             raise CatError(i18n.tr('file.cancelled'))
         if progress:
             progress(si, total, i18n.tr('file.collecting_0').format(s))
 
-        if s == "ve":
+        if s in simple_ops:
             try:
-                r = cat.ve()
-                data["ve"] = {"raw_hex": r.hex(),
-                              "text": r.decode("latin-1")}
+                data[s] = simple_ops[s]()
             except CatError as e:
-                data["ve"] = {"error": str(e)}
+                data[s] = {"error": str(e)}
 
         elif s == "fd":
             fd = {}
             for x in (0, 1, 2):
                 try:
-                    r = cat.fd_read(x)
-                    fd[str(x)] = {"raw_hex": r.hex()}
+                    fd[str(x)] = {"raw_hex": cat.fd_read(x).hex()}
                 except CatError as e:
                     fd[str(x)] = {"error": str(e)}
             data["fd"] = fd
-
-        elif s == "kt":
-            try:
-                data["kt"] = {"raw_hex": cat.kt_read().hex()}
-            except CatError as e:
-                data["kt"] = {"error": str(e)}
 
         elif s == "pe":
             pe = {}
@@ -171,9 +174,11 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
             for s0 in ranges[0]:
                 for s1 in ranges[1]:
                     for m in ranges[2]:
+                        if cancel is not None and cancel.is_set():
+                            raise CatError(i18n.tr('file.cancelled'))
                         key = f"{s0}{s1}{m}"
                         try:
-                            r = cat.pe_read(int(s0), int(s1), int(m))
+                            r = cat.pe_read(s0, s1, m)
                             pe[key] = {"raw_hex": r.hex()} if r else {"ok": False}
                         except CatError as e:
                             pe[key] = {"error": str(e)}
@@ -191,42 +196,13 @@ def make_backup(cat: HiddenCat, opts: dict, progress=None, cancel=None) -> dict:
                               if progress else None),
                     cancel=cancel, strict=True)
                 data["settings_table"] = {
-                    "start_addr": (f"0x{get_rig_value(cat.profile, 'settings_table', 'start_addr'):04X}"
-                                   if get_rig_value(cat.profile, "settings_table", "start_addr") is not None else None),
-                    "end_addr": (f"0x{get_rig_value(cat.profile, 'settings_table', 'end_addr'):04X}"
-                                 if get_rig_value(cat.profile, "settings_table", "end_addr") is not None else None),
+                    "start_addr": f"0x{int(start):04X}",
+                    "end_addr": f"0x{int(end):04X}",
                     "bytes": len(tb),
                     "hex": tb.hex(),
                 }
             except CatError as e:
                 data["settings_table"] = {"error": str(e)}
-
-        elif s == "spard":
-            try:
-                r = cat.spa_rd()
-                data["spard"] = {"raw_hex": r.hex(), "len": len(r)}
-            except CatError as e:
-                data["spard"] = {"error": str(e)}
-
-        elif s == "e0":
-            try:
-                r = cat.e0()
-                data["e0"] = {"len": len(r), "hex": r.hex()}
-            except CatError as e:
-                data["e0"] = {"error": str(e)}
-
-        elif s == "e8":
-            try:
-                r = cat.e8()
-                data["e8"] = {"len": len(r), "hex": r.hex()}
-            except CatError as e:
-                data["e8"] = {"error": str(e)}
-
-        elif s == "jp":
-            try:
-                data["jp"] = {"raw_hex": cat.jp_read().hex()}
-            except CatError as e:
-                data["jp"] = {"error": str(e)}
 
         elif s == "mem":
             start = opts.get("mem_start", FRAM_ADDRESS_MIN)
@@ -303,5 +279,3 @@ def restore_fram(cat: HiddenCat, start: int, mem: bytes, progress=None, cancel=N
     if not mem:
         raise ValueError(i18n.tr('file.fram_restore_data_must_not_be_empty'))
     return _restore(cat, start, mem, progress, cancel, verify)
-
-
