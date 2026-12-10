@@ -88,5 +88,6 @@ Windows 首次构建会通过 Wine 自动下载 MinGW64。
 - 未在配置中声明的内容不会被界面发送。
 
 ## 许可证
+引用请标注来源为本仓库
 
 GNU General Public License v3.0，见 `LICENSE`。

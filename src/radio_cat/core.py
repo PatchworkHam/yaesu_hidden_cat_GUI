@@ -5,7 +5,7 @@ from __future__ import annotations
 
 # ------------------------------------------------------------------ 通用应用常量
 APP_TITLE = "Yaesu hidden CAT"
-APP_VERSION = "v2.0"
+APP_VERSION = "v2.1"
 BACKUP_FORMAT = "yaesu-full-backup"
 BACKUP_VERSION = 1
 
